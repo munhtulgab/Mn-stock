@@ -219,6 +219,7 @@ async function readArticle(id: string): Promise<TradeReport | null> {
 
   // An article with no body is a headline we already had.
   if (!article || article.body.length === 0) {
+    console.warn(`trade report ${id}: ${article ? "no body read from its page" : "not read in time or not recognised"}`);
     failedAt.set(id, Date.now());
     return null;
   }

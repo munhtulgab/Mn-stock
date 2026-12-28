@@ -317,6 +317,10 @@ export async function getMarketReviews(
     // caught up with them, and holding those would keep a window from being
     // corrected rather than keep it from regressing.
     const reviews = { ...built, day: furtherOn(cached?.reviews?.day, built.day) };
+    const without = (["day", "week", "month"] as const).filter((period) => !reviews[period]);
+    if (without.length > 0) {
+      console.warn(`market review: no sessions held for the ${without.join(" or the ")}`);
+    }
     await snapshots.updateOne(
       { key: SNAPSHOT_KEY },
       {

@@ -4,8 +4,9 @@ import {
   fetchArticleDates,
   fetchNewsSources,
   type NewsHeadline,
+  type NewsSourceResult,
 } from "@/lib/mse/newsSources";
-import type { FacebookSpend } from "@/lib/mse/facebook";
+import { describeFacebook, type FacebookSpend } from "@/lib/mse/facebook";
 import { fetchExchangeNews } from "@/lib/mse/exchangeNews";
 import { todayAndYesterday, ulaanbaatarDaysAgo, ulaanbaatarTime } from "@/lib/day";
 import { recordNotifications } from "@/lib/notifications";
@@ -340,6 +341,8 @@ export async function refreshMarketNews(
       : Promise.resolve([]),
   ]);
 
+  await reportSources(db, results, settings.apifyToken);
+
   const exchangeItems = exchange
     // Exchange notices skip the relevance test — everything the exchange
     // publishes is market news by definition.
@@ -420,6 +423,31 @@ function withKnownTimes(
     const before = known.get(storyKey(item));
     return before ? { ...item, date: before } : item;
   });
+}
+
+/**
+ * Says in the log which sources gave nothing, and why.
+ *
+ * A source that fails is a source whose stories quietly stop: the feed keeps
+ * what it had until it ages out, and a month later it is simply gone.
+ */
+async function reportSources(
+  db: Db,
+  results: NewsSourceResult[],
+  apifyToken: string | undefined,
+): Promise<void> {
+  for (const result of results) {
+    if (result.status !== "ok") {
+      console.warn(`news source ${result.url}: ${result.status} — ${result.reason ?? "no reason given"}`);
+    }
+  }
+  const pages = results.map((r) => r.url).filter((url) => /(^|\.)facebook\.com$/.test(hostname(url)));
+  if (pages.length === 0) return;
+  try {
+    for (const line of await describeFacebook(db, pages, apifyToken)) console.log(line);
+  } catch (err) {
+    console.error("facebook state could not be read", err);
+  }
 }
 
 /**

@@ -1081,6 +1081,63 @@ export async function fetchWithApify(
   return { posts: stored };
 }
 
+/** Dollars and dates out of Apify's own account of the month. */
+interface ApifyLimits {
+  monthlyUsageCycle?: { endAt?: string };
+  limits?: { maxMonthlyUsageUsd?: number };
+  current?: { monthlyUsageUsd?: number };
+}
+
+/**
+ * Where Facebook stands, in lines for the log: what Apify says of the
+ * account, then what is held for each page and how its last run went.
+ *
+ * Every way this source can fail ends the same way for a reader — no
+ * Facebook in the feed — and none of them left a trace outside the settings
+ * page: a refused run is handed back with its claim, and stored posts that
+ * have aged out of the window are still "ok". Asking Apify for its limits is
+ * free and starts nothing. The token is never part of a line.
+ */
+export async function describeFacebook(
+  db: Db,
+  pageUrls: string[],
+  token: string | undefined,
+): Promise<string[]> {
+  const lines: string[] = [];
+  if (!token) {
+    lines.push("apify: no token set");
+  } else {
+    try {
+      const res = await fetch(
+        `https://api.apify.com/v2/users/me/limits?token=${encodeURIComponent(token)}`,
+        { signal: AbortSignal.timeout(TIMEOUT_MS) },
+      );
+      const data = res.ok ? ((await res.json()) as { data?: ApifyLimits }).data : undefined;
+      lines.push(
+        data
+          ? `apify: $${data.current?.monthlyUsageUsd?.toFixed(2) ?? "?"} used of ` +
+              `$${data.limits?.maxMonthlyUsageUsd ?? "?"}, cycle ends ${data.monthlyUsageCycle?.endAt ?? "?"}`
+          : `apify: the account answered ${res.status}`,
+      );
+    } catch (err) {
+      lines.push(`apify: the account could not be read (${(err as Error).name})`);
+    }
+  }
+
+  for (const pageUrl of pageUrls) {
+    const [held, run] = await Promise.all([
+      readCache(db, `apify:${pageUrl}`),
+      db.collection<RunClaim>("apifyRuns").findOne({ pageUrl }, { sort: { at: -1 } }),
+    ]);
+    lines.push(
+      `facebook ${pageSlug(pageUrl) ?? pageUrl}: ${held?.posts.length ?? 0} posts held, ` +
+        `newest ${held?.posts[0]?.date ?? "none"}, stored ${held?.fetchedAt.toISOString() ?? "never"}; ` +
+        `last run ${run ? `${run.day} ${run.settledAt ? "settled" : run.runId ? "open" : "not started"}${run.error ? ` — ${run.error}` : ""}` : "none"}`,
+    );
+  }
+  return lines;
+}
+
 /**
  * Reads the same posts through the Graph API. Works only for pages the token
  * was issued for, which is why it is the fallback rather than the main path.
