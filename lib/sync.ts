@@ -374,6 +374,31 @@ async function storeLiveSessions(
   return missing.length;
 }
 
+/** How far back the coverage line looks: this month, last month and the one before. */
+const COVERAGE_DAYS = 75;
+
+/**
+ * One log line with every session held lately and how many companies it has.
+ *
+ * A missing session does not fail anything. The week it was in simply has no
+ * review, and nothing said which days were not there.
+ */
+async function reportCoverage(db: Db): Promise<void> {
+  const since = shiftDays(ulaanbaatarDay(new Date()), -COVERAGE_DAYS);
+  const days = await db
+    .collection<PricePoint>("prices")
+    .aggregate<{ _id: string; held: number }>([
+      { $match: { date: { $gte: since } } },
+      { $group: { _id: "$date", held: { $sum: 1 } } },
+      { $sort: { _id: 1 } },
+    ])
+    .toArray();
+  console.log(
+    `prices held since ${since}: ` +
+      (days.map((day) => `${day._id.slice(5)}×${day.held}`).join(" ") || "none"),
+  );
+}
+
 async function syncFinancialsForCompany(
   db: Db,
   companyCode: number,
@@ -668,6 +693,8 @@ export async function runSyncBatch(
   } catch (err) {
     console.error("storing the live feed's session failed", err);
   }
+
+  await reportCoverage(db).catch((err) => console.error("price coverage unavailable", err));
 
   let refused = 0;
   let refusal: MseRefusedError | null = null;
