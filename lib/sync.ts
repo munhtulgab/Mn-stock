@@ -6,6 +6,7 @@ import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { syncTdb, tdbIsStale } from "@/lib/tdb/store";
 import { shiftDays, ulaanbaatarDay, ulaanbaatarTime, weekdayIndex } from "@/lib/day";
 import { fetchSecurityQuote } from "@/lib/mse/quote";
+import { MseRefusedError } from "@/lib/mse/client";
 import type { PricePoint } from "@/lib/types";
 
 export interface SyncState {
@@ -145,7 +146,9 @@ export async function syncPricesForCompany(
   return written;
 }
 
-type Session = Pick<PricePoint, "date" | "close" | "previousClose">;
+type Session = Pick<PricePoint, "date" | "close" | "previousClose"> & {
+  volume?: number;
+};
 
 function newestOf(rows: Session[]): Session | null {
   let newest: Session | null = null;
@@ -161,10 +164,15 @@ function newestOf(rows: Session[]): Session | null {
  * close measured from the same previous close. That is a session the
  * heading was stamped with today's date for when the table was more than a
  * day behind, and the heading states no date to have said otherwise.
+ *
+ * A row with a volume did not come from the heading. It is the live feed's,
+ * which dates every entry itself, so two flat sessions running are two
+ * sessions and not one of them misfiled.
  */
 function stillPending(row: Session, published: Session | null): boolean {
   if (!published) return true;
   if (row.date <= published.date) return false;
+  if (row.volume) return true;
   return !(row.close === published.close && row.previousClose === published.previousClose);
 }
 
@@ -259,6 +267,103 @@ async function storeHeadingSession(
     throw err;
   }
   return true;
+}
+
+/**
+ * A finished session as the live feed states it, or null where it is not one.
+ *
+ * Unlike the page heading, the feed dates each entry and carries the whole
+ * session — open, range, volume, turnover — so nothing here is inferred from
+ * the clock except whether today's trading is over. A security that has not
+ * traded reports its last close and no volume, and is not a session.
+ */
+function liveSessionPoint(quote: LiveQuote, now: Date): PricePoint | null {
+  const date = quote.at?.slice(0, 10) ?? "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const today = ulaanbaatarDay(now);
+  if (date > today) return null;
+  if (date === today && ulaanbaatarTime(now) < SESSION_CLOSE) return null;
+  if (quote.price === null || !quote.volume || quote.volume <= 0) return null;
+
+  const close = quote.price;
+  const open = quote.open ?? quote.previousClose ?? close;
+  return {
+    companyCode: quote.companyCode,
+    date,
+    open,
+    close,
+    high: quote.high ?? Math.max(open, close),
+    low: quote.low ?? Math.min(open, close),
+    vwap: quote.vwap ?? close,
+    volume: quote.volume,
+    turnover: quote.turnover ?? 0,
+    trades: quote.trades ?? 0,
+    previousClose: quote.previousClose ?? 0,
+    provisional: true,
+  };
+}
+
+/**
+ * Stores the finished session from the live feed, until the trading table
+ * publishes it.
+ *
+ * The table is one source, and from 20 December 2026 it answered 403 to this
+ * app for every company. The heading does not cover that: it is only read
+ * after the table has been, and only follows on from the close before, so the
+ * stored history had no way to move — while the feed the app already reads
+ * for its running prices had the day's closes, dated.
+ *
+ * Marked provisional like the heading's, so the table's own row replaces it
+ * as soon as one can be read, and never written over a published one.
+ */
+async function storeLiveSessions(
+  db: Db,
+  active: { companyCode: number }[],
+  live: Map<number, LiveQuote>,
+  storedLatest: Map<number, string>,
+  now = new Date(),
+): Promise<number> {
+  const points = active.flatMap(({ companyCode }) => {
+    const quote = live.get(companyCode);
+    const point = quote ? liveSessionPoint(quote, now) : null;
+    if (!point) return [];
+    const latest = storedLatest.get(companyCode);
+    return latest && latest > point.date ? [] : [point];
+  });
+  if (points.length === 0) return 0;
+
+  const prices = db.collection<PricePoint>("prices");
+  const published = await prices
+    .find(
+      {
+        companyCode: { $in: points.map((p) => p.companyCode) },
+        date: { $in: [...new Set(points.map((p) => p.date))] },
+        provisional: { $ne: true },
+      },
+      { projection: { _id: 0, companyCode: 1, date: 1 } },
+    )
+    .toArray();
+  const taken = new Set(published.map((p) => `${p.companyCode}:${p.date}`));
+  const missing = points.filter((p) => !taken.has(`${p.companyCode}:${p.date}`));
+  if (missing.length === 0) return 0;
+
+  try {
+    await prices.bulkWrite(
+      missing.map((point) => ({
+        updateOne: {
+          filter: { companyCode: point.companyCode, date: point.date, provisional: true },
+          update: { $set: point },
+          upsert: true,
+        },
+      })),
+      { ordered: false },
+    );
+  } catch (err) {
+    // The table got to one of them between the read and the write: its row
+    // stands, and the rest of the batch has been written regardless.
+    if ((err as { code?: number }).code !== 11000) throw err;
+  }
+  return missing.length;
 }
 
 async function syncFinancialsForCompany(
@@ -448,20 +553,11 @@ interface BehindCompany {
   quotedDate: string;
 }
 
-async function companiesBehindTheSession(
-  db: Db,
+function companiesBehindTheSession(
   active: { companyCode: number; symbol: string }[],
   storedLatest: Map<number, string>,
-): Promise<BehindCompany[]> {
-  let live: Map<number, LiveQuote>;
-  try {
-    live = await fetchLiveQuotes({ budgetMs: 9_000 });
-  } catch (err) {
-    console.error("live quotes unavailable for the catch-up list", err);
-    return [];
-  }
-  if (live.size === 0) return [];
-
+  live: Map<number, LiveQuote>,
+): BehindCompany[] {
   const behind: BehindCompany[] = [];
   for (const company of active) {
     const quotedDate = live.get(company.companyCode)?.at?.slice(0, 10);
@@ -478,6 +574,10 @@ export interface SyncBatchResult {
   securitiesRefreshed: boolean;
   pricesProcessed: string[];
   financialsProcessed: string[];
+  /** Closes taken from the live feed because the trading table had none. */
+  liveSessionsStored: number;
+  /** Company pages the exchange refused, or that were not asked for after it had. */
+  refused: number;
   priceCursorAfter: number;
   financialsCursorAfter: number;
   fullPricePassCompleted: boolean;
@@ -541,10 +641,37 @@ export async function runSyncBatch(
   // back round to a company that trades every day. The live feed names the
   // ones that have a new price; those go first.
   const lastTraded = await lastTradedByCompany(db);
-  const behind = await companiesBehindTheSession(db, active, lastTraded);
+  let live = new Map<number, LiveQuote>();
+  try {
+    live = await fetchLiveQuotes({ budgetMs: 9_000 });
+  } catch (err) {
+    console.error("live quotes unavailable for the catch-up list", err);
+  }
+  const behind = companiesBehindTheSession(active, lastTraded, live);
   if (behind.length > 0) {
     console.log(`runSyncBatch: ${behind.length} behind the latest session`);
   }
+
+  // Before the exchange's own tables rather than after: this is one write,
+  // and whatever becomes of the fifty page loads below, the day is stored.
+  let liveSessionsStored = 0;
+  try {
+    liveSessionsStored = await storeLiveSessions(db, active, live, lastTraded);
+  } catch (err) {
+    console.error("storing the live feed's session failed", err);
+  }
+
+  let refused = 0;
+  let refusal: MseRefusedError | null = null;
+  const noteFailure = (what: string, symbol: string, err: unknown) => {
+    // One refusal is the same news as fifty; it is reported once, below.
+    if (err instanceof MseRefusedError) {
+      refused++;
+      if (err.status !== null) refusal ??= err;
+      return;
+    }
+    console.error(`${what} sync failed for ${symbol}`, err);
+  };
 
   const state = await getSyncState(db);
   const pricesProcessed: string[] = [];
@@ -585,7 +712,7 @@ export async function runSyncBatch(
       await syncPricesForCompany(db, company.companyCode, { heading });
       pricesProcessed.push(company.symbol);
     } catch (err) {
-      console.error(`price sync failed for ${company.symbol}`, err);
+      noteFailure("price", company.symbol, err);
     }
   };
 
@@ -655,13 +782,21 @@ export async function runSyncBatch(
         await syncFinancialsForCompany(db, company.companyCode);
         financialsProcessed.push(company.symbol);
       } catch (err) {
-        console.error(`financials sync failed for ${company.symbol}`, err);
+        noteFailure("financials", company.symbol, err);
       }
     },
   );
   if (active.length > 0) {
     financialsCursor = (financialsCursor + finAttempted) % active.length;
     fullFinancialsPassCompleted = finAttempted >= active.length;
+  }
+
+  if (refused > 0) {
+    console.error(
+      `the exchange refused this run: ${refused} company pages unread, ` +
+        `${liveSessionsStored} closes stored from the live feed instead`,
+      refusal,
+    );
   }
 
   const update: Partial<SyncState> = {
@@ -683,6 +818,8 @@ export async function runSyncBatch(
     securitiesRefreshed,
     pricesProcessed,
     financialsProcessed,
+    liveSessionsStored,
+    refused,
     priceCursorAfter: priceCursor,
     financialsCursorAfter: financialsCursor,
     fullPricePassCompleted,
@@ -693,6 +830,7 @@ export async function runSyncBatch(
 
 export const __testing = {
   headingSessionDay,
+  liveSessionPoint,
   stillPending,
   needsCatchUp,
   prune,
