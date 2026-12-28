@@ -1,5 +1,6 @@
 import type { Db } from "mongodb";
 import {
+  articleSlug,
   fetchExchangeArticle,
   fetchExchangeNews,
   type ArticleBlock,
@@ -26,8 +27,8 @@ import type { MarketNewsItem } from "@/lib/marketNews";
  */
 
 export interface TradeReport {
-  /** The exchange's article number, absent on a slide from anywhere else. */
-  id?: number;
+  /** The exchange's name for the article, absent on a slide from anywhere else. */
+  id?: string;
   title: string;
   /** YYYY-MM-DD as the exchange stated it. */
   date: string;
@@ -76,7 +77,7 @@ const PER_PERIOD = 3;
 
 const SNAPSHOT_KEY = "tradeReports";
 /** Bump when the stored shape changes so old rows are rebuilt, not served. */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 /**
  * How long a page render will wait for articles it has not read before.
@@ -92,19 +93,13 @@ const FETCH_BUDGET_MS = 4_000;
  * budget above, because nothing was stored to say the attempt had been made.
  */
 const FAILURE_BACKOFF_MS = 5 * 60 * 1000;
-const failedAt = new Map<number, number>();
+const failedAt = new Map<string, number>();
 
 interface ReportSnapshot {
   key: string;
   schemaVersion?: number;
   reports: TradeReports;
   computedAt: Date;
-}
-
-/** The article id out of `https://mse.mn/news/14850`. */
-function articleId(url: string): number | null {
-  const match = /\/news\/(\d+)(?:[/?#]|$)/.exec(url);
-  return match ? Number(match[1]) : null;
 }
 
 /** Only the exchange's own copy carries a body we can read. */
@@ -115,10 +110,10 @@ function exchangeItems(items: Headline[]): Headline[] {
 /** The little a headline has to carry for a report to be found by it. */
 type Headline = { title: string; date: string; url: string };
 
-function idsOf(items: Headline[]): number[] {
+function idsOf(items: Headline[]): string[] {
   return items
-    .map((item) => articleId(item.url))
-    .filter((id): id is number => id !== null)
+    .map((item) => articleSlug(item.url))
+    .filter((id): id is string => id !== null)
     .slice(0, PER_PERIOD);
 }
 
@@ -152,7 +147,7 @@ function dailyDay(items: Headline[], session?: string): string | null {
  * a training course — which made a slider labelled "the day's trading" mostly
  * about other things.
  */
-function selectDaily(items: Headline[], day: string | null): number[] {
+function selectDaily(items: Headline[], day: string | null): string[] {
   if (!day) return [];
   return idsOf(
     exchangeItems(items).filter(
@@ -197,7 +192,7 @@ function selectTop20(items: Headline[], notBefore: string | null): TradeReport |
  * else. It used to carry the rest of the week's announcements as well, which
  * buried the review it is named after.
  */
-function selectWeekly(items: Headline[]): number[] {
+function selectWeekly(items: Headline[]): string[] {
   // The newest one only. The exchange publishes one of these a week and the
   // feed holds a month of them; the week's tab is about this week.
   return idsOf(
@@ -210,7 +205,7 @@ function selectWeekly(items: Headline[]): number[] {
 /** Exposed for the tests, which cover the selection rules rather than the fetch. */
 export const __testing = { selectTop20, dailyDay, PATTERNS };
 
-async function readArticle(id: number): Promise<TradeReport | null> {
+async function readArticle(id: string): Promise<TradeReport | null> {
   const failed = failedAt.get(id);
   if (failed !== undefined && Date.now() - failed < FAILURE_BACKOFF_MS) return null;
 
@@ -253,9 +248,14 @@ export async function getTradeReports(
   // at the rate they publish is a few days, so the exchange's weekly review
   // had dropped out of it within a week of going up and the week's tab was
   // left with a summary and no report beside it. The exchange's own listing
-  // reaches back a month or more and is one call. The feed stands in if that
-  // call fails, which is what it was doing all along.
-  const headlines: Headline[] = await fetchExchangeNews(60)
+  // reaches back a week and more. The feed stands in if that cannot be read,
+  // which is what it was doing all along.
+  const headlines: Headline[] = await Promise.race([
+    fetchExchangeNews(45),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("exchange listing too slow")), FETCH_BUDGET_MS),
+    ),
+  ])
     .then((news) => news.map((n) => ({ title: n.title, date: n.date, url: n.url })))
     .catch((err) => {
       console.error("exchange listing unavailable for reports", err);
@@ -274,7 +274,7 @@ export async function getTradeReports(
   );
   let fetched = false;
 
-  const resolve = async (ids: number[], previous: TradeReport[]) => {
+  const resolve = async (ids: string[], previous: TradeReport[]) => {
     if (ids.length === 0) return previous;
     const reports = await Promise.all(
       ids.map(async (id) => {

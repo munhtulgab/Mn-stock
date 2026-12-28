@@ -3,7 +3,6 @@ import { computeRecommendation } from "@/lib/recommendation";
 import { syncPricesForCompany } from "@/lib/sync";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { headingQuotesFor } from "@/lib/mse/quote";
-import { fetchExchangeMovers, type ExchangeMovers } from "@/lib/mse/movers";
 import { amountFromPct, priorClose as sessionPriorClose, sessionChangePct } from "@/lib/priceChange";
 import { ulaanbaatarDay } from "@/lib/day";
 import { needsPriceRefresh } from "@/lib/priceFreshness";
@@ -403,18 +402,15 @@ export interface LiveRows {
   rows: DashboardRow[];
   /** The day the figures describe, as far as anything here can establish. */
   session: string | null;
-  /** The exchange's own gainers and losers, empty if it could not be asked. */
-  board: ExchangeMovers;
 }
 
 export async function applyLiveQuotes(
   rows: DashboardRow[],
   options: { extraCaCerts?: string } = {},
 ): Promise<LiveRows> {
-  const [quotes, movers, headings] = await Promise.all([
+  const [quotes, headings] = await Promise.all([
     fetchLiveQuotes(options).catch(() => new Map<number, LiveQuote>()),
-    fetchExchangeMovers().catch(() => ({ gainers: [], losers: [] })),
-    // The funds are in neither of the two above, so in every list they sat
+    // The funds are not in the feed above, so in every list they sat
     // at the trading table's close — up to a day behind their own pages.
     // There are four; their page headings are asked alongside.
     headingQuotesFor(
@@ -428,72 +424,23 @@ export async function applyLiveQuotes(
     ).catch(() => new Map<number, LiveQuote>()),
   ]);
 
-  // The exchange's own board of what moved today, keyed by ticker. It is the
-  // most current thing there is — it is the exchange — so it overrides both
-  // the stored close and the third-party quote.
-  const board = new Map(
-    [...movers.gainers, ...movers.losers].map((m) => [m.symbol, m]),
-  );
-
-  if (quotes.size === 0 && board.size === 0 && headings.size === 0) {
-    return { rows, session: latestSessionDate(rows), board: movers };
+  if (quotes.size === 0 && headings.size === 0) {
+    return { rows, session: latestSessionDate(rows) };
   }
 
-  // What day these figures describe.
-  //
-  // The live feed timestamps its quotes, so it answers this outright when it
-  // is up. When it is not, the exchange's board answers it by implication: it
-  // is always the running session, so if any of its prices differs from the
-  // close stored for that company, a session has traded since the one stored
-  // — and that session is today. If every price matches what is stored, the
-  // board is that same stored session and keeps its date. A market closed
-  // for the weekend or a holiday therefore keeps the last trading day rather
-  // than being stamped with the date somebody happened to open the app.
+  // What day these figures describe. The feed dates its quotes, so it answers
+  // this outright; without it the figures are the stored session's.
   let session: string | null = null;
   for (const quote of quotes.values()) {
     const day = quote.at?.slice(0, 10);
     if (day && (!session || day > session)) session = day;
   }
-  if (!session) {
-    const storedSession = latestSessionDate(rows);
-    const movedSinceStored = rows.some((row) => {
-      const moved = board.get(row.symbol);
-      return moved && row.lastPrice !== null && moved.price !== row.lastPrice;
-    });
-    session = movedSinceStored ? ulaanbaatarDay(new Date()) : storedSession;
-  }
+  session ??= latestSessionDate(rows);
 
   const updated = rows.map((row) => {
     const live = quotes.get(row.companyCode) ?? headings.get(row.companyCode);
 
-    // The quote comes first and the board only fills in behind it.
-    //
-    // It used to be the other way round, on the reasoning that the board is
-    // the exchange itself and therefore the most current thing there is.
-    // That is true and it was still wrong, because the company's own page
-    // has never read the board — it reads this same quote — so the two
-    // disagreed about the same company at the same moment. QPAY stood at
-    // 384.99 on the board and 385.00 on the quote, and a reader saw one
-    // figure in the list and the other a tap later.
-    //
-    // Whichever is fresher matters far less than the two of them agreeing,
-    // and the quote is the one with a timestamp, a range and a volume behind
-    // it. The board still covers what the quote has not reached yet.
-    if (!live || live.price === null) {
-      const moved = board.get(row.symbol);
-      if (!moved) return row;
-      return {
-        ...row,
-        lastPrice: moved.price,
-        changePct: moved.changePct,
-        change: amountFromPct(moved.price, moved.changePct),
-        lastDate: session ?? row.lastDate,
-        sparkline:
-          row.sparkline.length > 0
-            ? [...row.sparkline.slice(0, -1), moved.price]
-            : row.sparkline,
-      };
-    }
+    if (!live || live.price === null) return row;
 
     const liveDate = live.at?.slice(0, 10) ?? row.lastDate;
 
@@ -539,7 +486,7 @@ export async function applyLiveQuotes(
     };
   });
 
-  return { rows: updated, session, board: movers };
+  return { rows: updated, session };
 }
 
 /**

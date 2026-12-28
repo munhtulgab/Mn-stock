@@ -70,6 +70,7 @@ export async function ensureIndexes(): Promise<void> {
     // insert their own document, after which findOne returns an arbitrary one
     // and half the writes are invisible.
     db.collection("marketSnapshots").createIndex({ key: 1 }, { unique: true }),
+    db.collection("indexHistory").createIndex({ key: 1, date: 1 }, { unique: true }),
     db.collection("newsSnapshots").createIndex({ key: 1 }, { unique: true }),
     db.collection("marketInfoSnapshots").createIndex({ key: 1 }, { unique: true }),
     db.collection("facebookSnapshots").createIndex({ key: 1 }, { unique: true }),

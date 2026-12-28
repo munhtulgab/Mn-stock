@@ -1,4 +1,5 @@
 import type { DividendRow } from "@/lib/analysis/report";
+import { articleSlug } from "@/lib/mse/exchangeNews";
 import Num from "./Num";
 
 /**
@@ -69,15 +70,23 @@ export default function DividendHistory({
                     <td className="py-1.5 pl-2 text-right">
                       {/* Every row links to the announcement it was read from.
                           That is the point of using the exchange's notices:
-                          a figure the reader can check. */}
-                      <a
-                        href={dividend.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="tabular-nums text-brand"
-                      >
-                        {dividend.date}
-                      </a>
+                          a figure the reader can check. The exchange's old
+                          site is gone and its numbered addresses with it, so
+                          a notice read from there keeps its date and loses
+                          its link rather than leading to a page that says
+                          it does not exist. */}
+                      {articleSlug(dividend.url) ? (
+                        <a
+                          href={dividend.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="tabular-nums text-brand"
+                        >
+                          {dividend.date}
+                        </a>
+                      ) : (
+                        <span className="tabular-nums text-app-muted">{dividend.date}</span>
+                      )}
                     </td>
                   </tr>
                 ))}

@@ -1,5 +1,4 @@
 import { fetchWithExtraCa, parsePemBundle } from "@/lib/tls/extraCa";
-import { fetchExchangeMovers } from "@/lib/mse/movers";
 import { fetchSecuritiesList } from "@/lib/mse/securities";
 import { fetchTdbQuote } from "@/lib/tdb/quotes";
 import { ulaanbaatarDay, ulaanbaatarTime } from "@/lib/day";
@@ -391,22 +390,6 @@ const PAGE_BUDGET_MS = 3_500;
 export const DETAIL_BUDGET_MS = 5_000;
 
 /**
- * The exchange's own board, for when marketinfo is not answering.
- *
- * marketinfo.mn is the only live price this app has, and on the morning of
- * 10 August 2026 every one of its endpoints answered 503 — so the whole app
- * sat on Friday's closes through an open session, which is the fault this
- * stands against. mse.mn was up the whole time and publishing the day's
- * movers and index levels.
- *
- * It is a narrower feed and honestly so: the board is the ten risers and the
- * ten fallers, not the market. That is the set worth having, though — the
- * companies whose stale price a reader would notice are exactly the ones
- * that moved. Everything else keeps its last close, which is what it had
- * anyway.
- */
-
-/**
  * The codes worth asking about: the listings that can trade.
  *
  * The exchange's list carries four hundred and twenty-three companies and a
@@ -414,77 +397,27 @@ export const DETAIL_BUDGET_MS = 5_000;
  * requests that can never come back with a session.
  */
 const CODES_TTL_MS = 6 * 60 * 60 * 1000;
-let codeCache: {
-  at: number;
-  codes: number[];
-  symbols: Map<number, string>;
-} | null = null;
+let codeCache: { at: number; codes: number[] } | null = null;
 
-async function activeListings(): Promise<{ codes: number[]; symbols: Map<number, string> }> {
-  if (codeCache && Date.now() - codeCache.at < CODES_TTL_MS) return codeCache;
+async function activeCodes(): Promise<number[]> {
+  if (codeCache && Date.now() - codeCache.at < CODES_TTL_MS) return codeCache.codes;
   const list = await fetchSecuritiesList().catch(() => []);
   const active = list.filter((s) => s.status === "active");
-  if (active.length === 0) return codeCache ?? { codes: [], symbols: new Map() };
-  codeCache = {
-    at: Date.now(),
-    codes: active.map((s) => s.companyCode),
-    symbols: new Map(active.map((s) => [s.companyCode, s.symbol])),
-  };
-  return codeCache;
+  if (active.length === 0) return codeCache?.codes ?? [];
+  codeCache = { at: Date.now(), codes: active.map((s) => s.companyCode) };
+  return codeCache.codes;
 }
 
 /**
- * The exchange's board, for the companies Datalab does not carry.
+ * Whether Datalab is describing today.
  *
- * Three of the twenty on the board this morning — AIG, HRD, MNP — answer 404
- * on Datalab, so without this they had a price in the list, from the board,
- * and a stored close on their own page. The board states a move but not what
- * it moved from, so the previous close is the arithmetic behind the two
- * figures it does state.
- */
-function fromBoard(
-  mover: { symbol: string; price: number; changePct: number | null },
-  companyCode: number,
-  at: string,
-): LiveQuote {
-  const changePct = typeof mover.changePct === "number" ? mover.changePct : null;
-  return {
-    symbol: mover.symbol,
-    companyCode,
-    price: mover.price,
-    lastTrade: mover.price,
-    previousClose:
-      changePct !== null && changePct !== -100 ? mover.price / (1 + changePct / 100) : null,
-    changePct,
-    open: null,
-    high: null,
-    low: null,
-    vwap: null,
-    volume: null,
-    turnover: null,
-    trades: null,
-    bid: null,
-    ask: null,
-    // Neither the movers board nor Datalab publishes the order book.
-    bidQty: null,
-    askQty: null,
-    bidVwap: null,
-    askVwap: null,
-    bookSymbol: null,
-    at,
-  };
-}
-
-/**
- * Whether the board is describing today.
- *
- * It carries no date of its own, so this is the one thing that has to be
+ * It states no date of its own, so this is the one thing that has to be
  * inferred, and getting it wrong would stamp Friday's prices with Monday's
  * date — worse than showing a close and admitting it. Weekdays only, and
  * only from the open until well after the close, so a Sunday reader is never
  * handed the last session dressed as a live one.
  */
-function boardIsAboutToday(now: Date): boolean {
+function datalabIsAboutToday(now: Date): boolean {
   const weekday = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Ulaanbaatar",
     weekday: "short",
@@ -495,7 +428,7 @@ function boardIsAboutToday(now: Date): boolean {
 }
 
 /** Exposed for the tests: the one judgement in this fallback worth pinning. */
-export const __testing = { boardIsAboutToday };
+export const __testing = { datalabIsAboutToday };
 
 /** Datalab's session, in the shape the rest of the app reads quotes in. */
 function fromTdb(tdb: NonNullable<Awaited<ReturnType<typeof fetchTdbQuote>>>, at: string): LiveQuote {
@@ -516,7 +449,7 @@ function fromTdb(tdb: NonNullable<Awaited<ReturnType<typeof fetchTdbQuote>>>, at
     trades: null,
     bid: null,
     ask: null,
-    // Neither the movers board nor Datalab publishes the order book.
+    // Datalab does not publish the order book.
     bidQty: null,
     askQty: null,
     bidVwap: null,
@@ -529,42 +462,28 @@ function fromTdb(tdb: NonNullable<Awaited<ReturnType<typeof fetchTdbQuote>>>, at
 /**
  * One company's session, for a page that found nothing in the live map.
  *
- * The movers board names twenty companies; the market is four hundred. APU
- * traded today at 969 against Friday's 965.74 and appears on no board,
- * because a third of a percent is not a mover — so a reader opening it while
- * marketinfo is down would have seen Friday. This asks Datalab about the one
- * company being looked at, which is a single request and only while the
- * primary feed is out.
+ * This asks Datalab about the one company being looked at, which is a single
+ * request and only while the primary feed is out. It does not carry every
+ * listing — AIG, HRD and MNP answer 404 — and those keep their stored close.
  */
 export async function fetchFallbackQuote(companyCode: number): Promise<LiveQuote | null> {
   const now = new Date();
-  if (!boardIsAboutToday(now)) return null;
+  if (!datalabIsAboutToday(now)) return null;
   const at = `${ulaanbaatarDay(now)}T${ulaanbaatarTime(now)}`;
 
   const tdb = await fetchTdbQuote(companyCode).catch(() => null);
   if (tdb) return fromTdb(tdb, at);
-
-  // Datalab does not carry every listing — AIG, HRD and MNP answer 404 — so
-  // the board is asked about the ones it cannot. Without this those three had
-  // the board's price in the list and a stored close on their own page.
-  const { symbols } = await activeListings();
-  const symbol = symbols.get(companyCode);
-  if (!symbol) return null;
-  const movers = await fetchExchangeMovers().catch(() => null);
-  if (!movers) return null;
-  const mover = [...movers.gainers, ...movers.losers].find((m) => m.symbol === symbol);
-  return mover && Number.isFinite(mover.price) ? fromBoard(mover, companyCode, at) : null;
+  return null;
 }
 
 /**
  * Every company that has traded today, filled in a slice at a time.
  *
- * The movers board was the first answer to the outage and it is not enough:
- * forty-five companies traded on the morning this was written and the board
- * names twenty, so APU sat on Friday's close in every list while its own
- * page showed today's. Datalab knows all forty-five, but one company per
- * request — a full pass over the hundred and sixty-two active listings takes
- * eleven seconds, which no page render can wait for.
+ * marketinfo.mn is the only live price this app has for the whole market, and
+ * on the morning of 10 August 2026 every one of its endpoints answered 503
+ * through an open session. Datalab knows the companies that traded, but one
+ * per request — a full pass over the hundred and sixty-two active listings
+ * takes eleven seconds, which no page render can wait for.
  *
  * So no render waits for one. Each call sweeps as far as its budget allows
  * and keeps what it got; the cursor picks up where the last one stopped, and
@@ -587,9 +506,9 @@ let fallback: {
   day: string;
 } | null = null;
 
-async function exchangeQuotes(): Promise<Map<number, LiveQuote>> {
+async function datalabQuotes(): Promise<Map<number, LiveQuote>> {
   const now = new Date();
-  if (!boardIsAboutToday(now)) return new Map();
+  if (!datalabIsAboutToday(now)) return new Map();
 
   const today = ulaanbaatarDay(now);
   const at = `${today}T${ulaanbaatarTime(now)}`;
@@ -602,18 +521,16 @@ async function exchangeQuotes(): Promise<Map<number, LiveQuote>> {
     return fallback.quotes;
   }
 
-  const { codes, symbols } = await activeListings();
+  const codes = await activeCodes();
   if (codes.length === 0) return fallback.quotes;
 
   const deadline = Date.now() + SWEEP_BUDGET_MS;
-  let done = 0;
 
   const worker = async () => {
     for (;;) {
       if (Date.now() >= deadline) return;
       const index = fallback!.cursor++;
       if (index >= codes.length) return;
-      done++;
       const quote = await fetchTdbQuote(codes[index]).catch(() => null);
       // A company that has not traded is removed rather than left behind, so
       // a price cannot outlive the session it belonged to.
@@ -629,21 +546,6 @@ async function exchangeQuotes(): Promise<Map<number, LiveQuote>> {
     fallback.sweptAt = Date.now();
   }
 
-  // Whatever the sweep could not answer for, the board might. Cheap — one
-  // request, already cached for ten seconds — and it is what keeps the map
-  // the lists read and the quote a company's page reads the same map.
-  const movers = await fetchExchangeMovers().catch(() => null);
-  if (movers) {
-    const byCode = new Map([...symbols].map(([code, symbol]) => [symbol, code]));
-    for (const mover of [...movers.gainers, ...movers.losers]) {
-      const code = byCode.get(mover.symbol);
-      if (code === undefined || fallback.quotes.has(code)) continue;
-      if (!Number.isFinite(mover.price)) continue;
-      fallback.quotes.set(code, fromBoard(mover, code, at));
-    }
-  }
-
-  void done;
   return fallback.quotes;
 }
 
@@ -661,7 +563,7 @@ export async function fetchLiveQuotes(
   // sweep advanced once every twenty seconds and the market list stayed
   // eighteen companies deep for the rest of the session.
   if (Date.now() - failedAt < FAILURE_BACKOFF_MS) {
-    inFlight = exchangeQuotes()
+    inFlight = datalabQuotes()
       .catch(() => new Map<number, LiveQuote>())
       .then((quotes) => {
         if (quotes.size > 0) cache = { at: Date.now(), quotes };
@@ -682,12 +584,11 @@ export async function fetchLiveQuotes(
       }
       failedAt = Date.now();
       // Nothing from marketinfo. Before falling back on a stored close, ask
-      // the exchange what its own board is showing — it was up and trading
-      // on the day this was written and marketinfo was not.
-      const fromExchange = await exchangeQuotes().catch(() => new Map<number, LiveQuote>());
-      if (fromExchange.size > 0) {
-        cache = { at: Date.now(), quotes: fromExchange };
-        return fromExchange;
+      // Datalab, one company at a time.
+      const fromDatalab = await datalabQuotes().catch(() => new Map<number, LiveQuote>());
+      if (fromDatalab.size > 0) {
+        cache = { at: Date.now(), quotes: fromDatalab };
+        return fromDatalab;
       }
       return cache?.quotes ?? new Map();
     })

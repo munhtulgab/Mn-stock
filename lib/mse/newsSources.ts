@@ -766,7 +766,7 @@ async function fetchExchange(url: string): Promise<NewsSourceResult> {
     return {
       url,
       status: "ok",
-      via: "api",
+      via: "html",
       text: items.map((n) => `${n.date} ${n.title}. ${n.description}`).join("\n"),
       chars: items.reduce((n, i) => n + i.title.length + i.description.length, 0),
       headlines: items.map((n) => ({
@@ -775,7 +775,7 @@ async function fetchExchange(url: string): Promise<NewsSourceResult> {
         date: n.date,
         summary: n.description,
       })),
-      reason: "Биржийн мэдээний API-аас уншлаа.",
+      reason: "Биржийн мэдээний хуудаснаас уншлаа.",
     };
   } catch (err) {
     return fail(url, "error", `Биржийн мэдээ: ${(err as Error).message}`);
@@ -833,6 +833,17 @@ async function tryContentPaths(
   return null;
 }
 
+/** Hosts whose name did not resolve, and when that was last found. */
+const missingHosts = new Map<string, number>();
+const MISSING_TTL_MS = 6 * 60 * 60 * 1000;
+const MISSING_MESSAGE = "Ийм хаягтай сайт олдсонгүй. Линкээ шалгана уу.";
+
+/** Whether a fetch failed because the name does not exist at all. */
+function addressMissing(err: unknown): boolean {
+  const cause = (err as { cause?: { code?: string } })?.cause;
+  return cause?.code === "ENOTFOUND";
+}
+
 /**
  * Fetch a user-configured news page and return its visible text plus the
  * headlines it links to. Arbitrary news sites share no structure, so the
@@ -859,6 +870,11 @@ async function extractOne(
     );
   }
 
+  const missingSince = missingHosts.get(host);
+  if (missingSince !== undefined && Date.now() - missingSince < MISSING_TTL_MS) {
+    return fail(url, "error", MISSING_MESSAGE);
+  }
+
   // The page fetch and the feed hunt are separate chances at the same source.
   // A homepage that bot-blocks or renders client-side says nothing about
   // whether the publisher also serves a feed — lemonpress.mn answers 403 on
@@ -883,6 +899,13 @@ async function extractOne(
       );
     }
   } catch (err) {
+    if (addressMissing(err)) {
+      // Not an outage: there is no such site. Said once and left alone for a
+      // while, since neither the page nor a feed of it can answer.
+      console.warn(`news source ${host} has no address; not asked again for six hours`);
+      missingHosts.set(host, Date.now());
+      return fail(url, "error", MISSING_MESSAGE);
+    }
     console.error(`news source fetch failed for ${url}`, err);
     failure =
       err instanceof Error && err.name === "TimeoutError"

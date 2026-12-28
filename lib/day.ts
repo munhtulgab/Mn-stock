@@ -9,6 +9,10 @@
 
 const ULAANBAATAR_TZ = "Asia/Ulaanbaatar";
 
+/** The exchange's session, Ulaanbaatar time. */
+export const SESSION_OPEN = "10:00";
+export const SESSION_CLOSE = "13:00";
+
 const DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
   timeZone: ULAANBAATAR_TZ,
   year: "numeric",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { estimatedDividend, perShare, profitYear } from "./dividends";
+import { __testing, estimatedDividend, perShare, profitYear, type Dividend } from "./dividends";
 
 /**
  * Reading a figure out of a sentence.
@@ -145,4 +145,41 @@ test("no price is an amount without a yield, not no amount", () => {
   const estimate = estimatedDividend(filing(120, 12_000_000, 100_000), null);
   assert.equal(estimate?.amount, 60);
   assert.equal(estimate?.yieldPct, null);
+});
+
+/* ------------------------------------------------------ adding to a history */
+
+const { merged, readingFrom } = __testing;
+const declared = (year: number, amount: number, date: string): Dividend => ({
+  year,
+  amount,
+  payments: 1,
+  yieldPct: null,
+  url: `https://mse.mn/news/${date}`,
+  date,
+});
+
+test("a second half's declaration joins the first, and the rest stands", () => {
+  const stored = { 90: [declared(2026, 5.14, "2026-08-19"), declared(2025, 145, "2026-02-11")] };
+  const next = merged(stored, [{ companyCode: 90, row: declared(2026, 7.36, "2026-12-24") }]);
+  assert.equal(next[90][0].amount, 12.5);
+  assert.equal(next[90][0].payments, 2);
+  assert.equal(next[90][0].date, "2026-12-24");
+  assert.equal(next[90][1].amount, 145);
+  assert.equal(stored[90][0].amount, 5.14, "what is stored is not written to");
+});
+
+test("nothing new declared leaves the history as it was", () => {
+  const stored = { 90: [declared(2025, 145, "2026-02-11")] };
+  assert.deepEqual(merged(stored, []), stored);
+});
+
+test("reading picks up where it left off", () => {
+  const computedAt = new Date("2026-10-18T03:00:00Z");
+  const byCompany = { 90: [declared(2025, 145, "2026-02-11")] };
+  assert.equal(readingFrom({ byCompany, computedAt, readThrough: "2026-12-24" }, "2026-12-28"), "2026-12-24");
+  assert.equal(readingFrom({ byCompany, computedAt }, "2026-12-28"), "2026-10-19");
+  // Emptied while the newsroom could not be read: its date means nothing.
+  assert.equal(readingFrom({ byCompany: {}, computedAt }, "2026-12-28"), "2026-09-29");
+  assert.equal(readingFrom(null, "2026-12-28"), "2026-09-29");
 });
