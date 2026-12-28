@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { getDb } from "@/lib/mongodb";
 import {
@@ -13,7 +14,7 @@ import {
 import type { ExchangeMover } from "@/lib/mse/movers";
 import { getCurrentUser } from "@/lib/auth";
 import { getPortfolioSummary, getWatchlist } from "@/lib/portfolio";
-import { getMarketIndices } from "@/lib/indices";
+import { getMarketIndices, refreshMarketIndicesIfStale } from "@/lib/indices";
 import { fetchMarketOpen } from "@/lib/marketinfo/quotes";
 import { checkSignalChangesIfDue } from "@/lib/signalHistory";
 import { getMarketNews, refreshMarketNews } from "@/lib/marketNews";
@@ -44,11 +45,15 @@ const MOVERS = 6;
 export default async function HomePage() {
   const db = await getDb();
   const user = await getCurrentUser(db);
+  // The layout sends a signed-out reader to the login page, but it renders
+  // alongside this and not before it: without its own check this one went on
+  // to read the portfolio of nobody, and threw on every signed-out visit.
+  if (!user) redirect("/login");
   const settings = await getSettings(db);
   const [snapshot, portfolio, watchlist, indices, marketOpen] = await Promise.all([
     getDashboardRows(db),
-    getPortfolioSummary(db, user!._id!),
-    getWatchlist(db, user!._id!),
+    getPortfolioSummary(db, user._id!),
+    getWatchlist(db, user._id!),
     getMarketIndices(db),
     // Alongside the rest rather than after it: it is one short request behind
     // its own cache, and the page should not wait a second time for it.
@@ -71,11 +76,12 @@ export default async function HomePage() {
     // hundred companies' worth of indicators before the page painted.
     if (snapshot.stale) await refreshDashboardSnapshotIfIdle(db);
     await checkSignalChangesIfDue(db);
+    await refreshMarketIndicesIfStale(db);
     const { stale } = await getMarketNews(db);
     if (stale) await refreshMarketNews(db);
   });
 
-  const displayName = user?.fullName || user?.username || "";
+  const displayName = user.fullName || user.username || "";
 
   // Straight from the exchange's own board where it can be reached: those
   // are the securities moving in the session that is running, said by the

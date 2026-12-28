@@ -217,8 +217,8 @@ function buildRow(
     changePct,
     change: changePct !== null && last && base !== null ? last.close - base : null,
     // A close taken from the page heading states no volume; zero would read
-    // as a session nobody traded in.
-    volume: last?.provisional ? null : (last?.volume ?? null),
+    // as a session nobody traded in. One from the live feed does state it.
+    volume: last?.provisional ? last.volume || null : (last?.volume ?? null),
     signal: combined?.signal ?? null,
     score: combined?.score ?? null,
     sparkline: recentSparkline(prices),

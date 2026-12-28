@@ -127,31 +127,41 @@ async function withLiveLevels(
 }
 
 export async function getMarketIndices(db: Db): Promise<MarketIndexView[]> {
-  const snapshots = db.collection<IndexSnapshot>("marketSnapshots");
-  const cached = await snapshots.findOne({ key: SNAPSHOT_KEY });
+  const cached = await db
+    .collection<IndexSnapshot>("marketSnapshots")
+    .findOne({ key: SNAPSHOT_KEY });
 
-  if (cached && Date.now() - cached.computedAt.getTime() < SNAPSHOT_TTL_MS) {
-    return withLiveLevels(cached.indices);
-  }
+  // Whatever its age. The level on the card comes from the live feed either
+  // way, and rebuilding a stale trend line here put the home page behind a
+  // site that was not answering: five to nine seconds, on every visit, to
+  // end up showing this same snapshot. {@link refreshMarketIndicesIfStale}
+  // rebuilds it once the page has been sent.
+  if (cached) return withLiveLevels(cached.indices);
 
   try {
-    const indices = await computeMarketIndices();
-    await snapshots.updateOne(
-      { key: SNAPSHOT_KEY },
-      { $set: { key: SNAPSHOT_KEY, indices, computedAt: new Date() } },
-      { upsert: true },
-    );
-    return withLiveLevels(indices);
+    return withLiveLevels(await rebuildSnapshot(db));
   } catch (err) {
-    // Yesterday's levels beat an empty row if MSE is briefly unreachable or
-    // has redeployed behind a new action id.
     console.error("index refresh failed", err);
-    return cached ? withLiveLevels(cached.indices) : [];
+    return [];
   }
 }
 
-/** Rebuild the index snapshot immediately (called after a price sync). */
-export async function refreshMarketIndices(db: Db): Promise<number> {
+/** Rebuilds the snapshot if it is due, for after a page has been sent. */
+export async function refreshMarketIndicesIfStale(db: Db): Promise<void> {
+  const cached = await db
+    .collection<IndexSnapshot>("marketSnapshots")
+    .findOne({ key: SNAPSHOT_KEY }, { projection: { computedAt: 1 } });
+  if (cached && Date.now() - cached.computedAt.getTime() < SNAPSHOT_TTL_MS) return;
+  try {
+    await refreshMarketIndices(db);
+  } catch (err) {
+    // Yesterday's trend line beats none while MSE is unreachable or has
+    // redeployed behind a new action id.
+    console.error("index refresh failed", err);
+  }
+}
+
+async function rebuildSnapshot(db: Db): Promise<MarketIndexView[]> {
   const indices = await computeMarketIndices();
   await db
     .collection<IndexSnapshot>("marketSnapshots")
@@ -160,5 +170,10 @@ export async function refreshMarketIndices(db: Db): Promise<number> {
       { $set: { key: SNAPSHOT_KEY, indices, computedAt: new Date() } },
       { upsert: true },
     );
-  return indices.length;
+  return indices;
+}
+
+/** Rebuild the index snapshot immediately (called after a price sync). */
+export async function refreshMarketIndices(db: Db): Promise<number> {
+  return (await rebuildSnapshot(db)).length;
 }

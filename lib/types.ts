@@ -35,9 +35,10 @@ export interface PricePoint {
   trades: number;
   previousClose: number;
   /**
-   * Taken from the company page's heading because the trading table had not
-   * published the session yet. Replaced by the table's own row on the next
-   * sync that finds one; see `storeHeadingSession` in lib/sync.ts.
+   * Taken from the company page's heading or the live feed because the
+   * trading table had not published the session, or could not be read.
+   * Replaced by the table's own row on the next sync that finds one; see
+   * `storeHeadingSession` and `storeLiveSessions` in lib/sync.ts.
    */
   provisional?: boolean;
 }

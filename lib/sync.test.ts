@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { LiveQuote } from "./marketinfo/quotes";
 import { __testing } from "./sync";
 
 const {
   headingSessionDay,
+  liveSessionPoint,
   stillPending,
   needsCatchUp,
   prune,
@@ -201,4 +203,73 @@ test("a provisional session the table publishes under an earlier date is dropped
   // Stamped 1 October while the table was two days behind; it was the 30th.
   const prov = { date: "2026-10-01", close: 4894, previousClose: 4900 };
   assert.equal(stillPending(prov, { date: "2026-09-30", close: 4894, previousClose: 4900 }), false);
+});
+
+test("two flat sessions running are two sessions when the feed dated them", () => {
+  const published = { date: "2026-12-17", close: 1000, previousClose: 1000 };
+  const heading = { date: "2026-12-18", close: 1000, previousClose: 1000, volume: 0 };
+  assert.equal(stillPending(heading, published), false, "the heading states no date");
+  assert.equal(stillPending({ ...heading, volume: 340 }, published), true);
+});
+
+/* ---------------------------------------------- sessions from the live feed */
+
+const apu: LiveQuote = {
+  symbol: "APU",
+  companyCode: 90,
+  price: 1070,
+  lastTrade: 1069,
+  previousClose: 1061,
+  changePct: 0.85,
+  open: 1069,
+  high: 1092,
+  low: 1057,
+  vwap: 1070.42,
+  volume: 50475,
+  turnover: 54029479,
+  trades: 395,
+  bid: null,
+  ask: null,
+  bidQty: null,
+  askQty: null,
+  bidVwap: null,
+  askVwap: null,
+  bookSymbol: "APU-O-0000",
+  at: "2026-12-28T12:59:20+08:00",
+};
+const evening = new Date("2026-12-28T10:00:00Z"); // 18:00, the evening cron
+
+test("a finished session is stored whole, and as provisional", () => {
+  assert.deepEqual(liveSessionPoint(apu, evening), {
+    companyCode: 90,
+    date: "2026-12-28",
+    open: 1069,
+    close: 1070,
+    high: 1092,
+    low: 1057,
+    vwap: 1070.42,
+    volume: 50475,
+    turnover: 54029479,
+    trades: 395,
+    previousClose: 1061,
+    provisional: true,
+  });
+});
+
+test("a running price is not a close", () => {
+  assert.equal(liveSessionPoint(apu, new Date("2026-12-28T04:59:00Z")), null, "12:59");
+  assert.ok(liveSessionPoint(apu, new Date("2026-12-28T05:00:00Z")), "13:00");
+});
+
+test("the morning after, the session keeps the date the feed gave it", () => {
+  const point = liveSessionPoint(apu, new Date("2026-12-29T00:00:00Z"));
+  assert.equal(point?.date, "2026-12-28");
+});
+
+test("a security that did not trade, or states no date, has no session", () => {
+  assert.equal(liveSessionPoint({ ...apu, volume: 0 }, evening), null);
+  assert.equal(liveSessionPoint({ ...apu, volume: null }, evening), null);
+  assert.equal(liveSessionPoint({ ...apu, price: null }, evening), null);
+  assert.equal(liveSessionPoint({ ...apu, at: null }, evening), null);
+  assert.equal(liveSessionPoint({ ...apu, at: "2026-12-29T10:00:00+08:00" }, evening), null);
 });

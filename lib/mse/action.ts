@@ -114,15 +114,35 @@ export async function callMseAction<T>(
   );
 }
 
+/**
+ * How long one search of the bundles stands, found or not.
+ *
+ * The search downloads every script on the exchange's front page. A call that
+ * comes back empty is not always a stale id — a board with no movers yet
+ * answers the same way — and while the site is not answering at all, each of
+ * the home page's calls was repeating the whole search for itself.
+ */
+const DISCOVERY_TTL_MS = 10 * 60 * 1000;
+let discovery: { at: number; id: Promise<string | null> } | null = null;
+
+function discoverOnce(): Promise<string | null> {
+  if (!discovery || Date.now() - discovery.at >= DISCOVERY_TTL_MS) {
+    discovery = { at: Date.now(), id: discoverActionId().catch(() => null) };
+  }
+  return discovery.id;
+}
+
 /** Runs `attempt`, rediscovering the action id once if the pinned one is stale. */
 async function callWithActionId<T>(
   attempt: (actionId: string) => Promise<T | null>,
 ): Promise<T | null> {
-  const first = await attempt(currentActionId ?? PINNED_ACTION_ID);
+  const tried = currentActionId ?? PINNED_ACTION_ID;
+  const first = await attempt(tried);
   if (first) return first;
 
-  const discovered = await discoverActionId().catch(() => null);
-  if (!discovered) return null;
+  const discovered = await discoverOnce();
+  // The id just tried is the one the site is using: the answer was empty.
+  if (!discovered || discovered === tried) return null;
   currentActionId = discovered;
   return attempt(discovered);
 }
