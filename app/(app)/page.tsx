@@ -11,7 +11,6 @@ import {
   tradedThisMonth,
   type DashboardRow,
 } from "@/lib/data";
-import type { ExchangeMover } from "@/lib/mse/movers";
 import { getCurrentUser } from "@/lib/auth";
 import { getPortfolioSummary, getWatchlist } from "@/lib/portfolio";
 import { getMarketIndices, refreshMarketIndicesIfStale } from "@/lib/indices";
@@ -59,7 +58,7 @@ export default async function HomePage() {
     // its own cache, and the page should not wait a second time for it.
     fetchMarketOpen().catch(() => null),
   ]);
-  const { rows, session, board } = await applyLiveQuotes(snapshot.rows, {
+  const { rows, session } = await applyLiveQuotes(snapshot.rows, {
     extraCaCerts: settings.extraCaCerts,
   });
 
@@ -83,56 +82,18 @@ export default async function HomePage() {
 
   const displayName = user.fullName || user.username || "";
 
-  // Straight from the exchange's own board where it can be reached: those
-  // are the securities moving in the session that is running, said by the
-  // exchange, rather than a ranking of whatever closes happen to be stored.
-  // The stored rows are still what draws each card — logo, trend line, the
-  // link to the company — so the two are joined on the ticker.
-  const bySymbol = new Map(rows.map((r) => [r.symbol, r]));
-  const fromBoard = (movers: ExchangeMover[]): DashboardRow[] =>
-    movers.slice(0, MOVERS).map((m) => {
-      const row = bySymbol.get(m.symbol);
-      return {
-        symbol: m.symbol,
-        name: row?.name ?? m.name,
-        classification: row?.classification ?? "unknown",
-        companyCode: row?.companyCode ?? 0,
-        lastPrice: m.price,
-        lastDate: session,
-        changePct: m.changePct,
-        // The row's own amount where it is measured at this same price —
-        // worked out from a stated close — and the board's percentage
-        // turned back into tögrög where it is not.
-        change:
-          row && row.lastPrice === m.price && row.change != null
-            ? row.change
-            : rowChange({ lastPrice: m.price, changePct: m.changePct }),
-        volume: row?.volume ?? null,
-        // The board says what moved, not what to do about it. Where the
-        // stored row has no verdict this has none either, rather than
-        // inventing a HOLD that nothing computed.
-        signal: row?.signal ?? null,
-        score: row?.score ?? null,
-        sparkline: row?.sparkline ?? [],
-      };
-    });
-
-  // Only when the exchange cannot be asked: rank the stored session instead.
-  const stored = tradedSession(rows, MOVERS * 2);
-  const hasBoard = board.gainers.length > 0 || board.losers.length > 0;
-  const gainers = hasBoard
-    ? fromBoard(board.gainers)
-    : stored.rows
-        .filter((r) => r.changePct! > 0)
-        .sort((a, b) => b.changePct! - a.changePct!)
-        .slice(0, MOVERS);
-  const losers = hasBoard
-    ? fromBoard(board.losers)
-    : stored.rows
-        .filter((r) => r.changePct! < 0)
-        .sort((a, b) => a.changePct! - b.changePct!)
-        .slice(0, MOVERS);
-  const moversSession = hasBoard ? session : stored.session;
+  // Ranked from the rows with the running quotes on them, so these are the
+  // session that is on while one is, and the last one to close otherwise.
+  const moved = tradedSession(rows, MOVERS * 2);
+  const gainers = moved.rows
+    .filter((r) => r.changePct! > 0)
+    .sort((a, b) => b.changePct! - a.changePct!)
+    .slice(0, MOVERS);
+  const losers = moved.rows
+    .filter((r) => r.changePct! < 0)
+    .sort((a, b) => a.changePct! - b.changePct!)
+    .slice(0, MOVERS);
+  const moversSession = moved.session;
   // Untraded listings score 0 across the board; ranking them as "top picks"
   // would just surface whatever sorts first alphabetically. A listing that has
   // not traded this month is excluded for the same reason its indicators are

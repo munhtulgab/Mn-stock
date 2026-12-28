@@ -1,9 +1,11 @@
 import type { Db } from "mongodb";
 import {
+  articleSlug,
   fetchExchangeArticle,
   fetchExchangeNewsSince,
   type ExchangeNewsItem,
 } from "@/lib/mse/exchangeNews";
+import { shiftDays, ulaanbaatarDay } from "@/lib/day";
 import { pooled } from "@/lib/tdb/store";
 import type { Security } from "@/lib/types";
 
@@ -48,24 +50,15 @@ const CACHE_MS = 24 * 60 * 60 * 1000;
 /** Bump when the stored shape changes so old rows are rebuilt, not served. */
 const SCHEMA_VERSION = 7;
 /**
- * How far back the newsroom is read.
+ * How far back a history with nothing in it starts reading.
  *
- * This was a count — 120 notices — and a count is the wrong unit for an
- * archive whose density changes: the exchange files a trading report every
- * session plus whatever else happened that day, so 120 items is a few weeks
- * at the recent end. It reached 2024, and a bank that has paid a dividend
- * every year since it listed showed two of them.
- *
- * A date, and a page walk to reach it. 2016 rather than 2018 so the earliest
- * year the history card shows is itself surrounded by context rather than
- * sitting on the edge of what was read, and because a declaration for the
- * 2018 financial year is announced in 2019 — the year in the headline and the
- * year of publication are not the same, and only one of them can be paged to.
- *
- * Measured over the whole archive: 423 dividend notices back to 2011, against
- * the 58 one page reached.
+ * The exchange's old site served its whole archive in a dozen calls, and what
+ * is stored was read from that, back to 2016. The new one serves nine stories
+ * to a page over nine hundred pages, which is not a walk to repeat daily — so
+ * the stored history is added to rather than rebuilt, from the day it was
+ * last read through to.
  */
-const NOTICES_FROM = "2016-01-01";
+const FIRST_READ_DAYS = 90;
 /**
  * A declaration is not reliably filed under the exchange's own "dividend"
  * tab. QPAY's 60₮ announcement of 2026-07-30 is in the general feed and
@@ -89,6 +82,10 @@ interface DividendSnapshot {
   /** Company code to its declarations, newest year first. */
   byCompany: Record<string, Dividend[]>;
   computedAt: Date;
+  /** The newest day whose notices have been counted into the above. */
+  readThrough?: string;
+  /** Those of that day already counted, so a later one of the same day is not missed. */
+  countedOnDay?: string[];
 }
 
 /**
@@ -373,8 +370,8 @@ async function resolveAmounts(
   }
 
   await pooled(needArticle, ARTICLE_CONCURRENCY, async (notice) => {
-    const id = Number(notice.url.split("/").pop());
-    if (!Number.isFinite(id)) return;
+    const id = articleSlug(notice.url);
+    if (!id) return;
     const article = await fetchExchangeArticle(id).catch(() => null);
     if (!article) return;
     const text = article.body
@@ -387,47 +384,18 @@ async function resolveAmounts(
   return resolved;
 }
 
-async function computeDividends(
-  db: Db,
-): Promise<Record<string, Dividend[]>> {
-  const [filed, general, securities] = await Promise.all([
-    fetchExchangeNewsSince(NOTICES_FROM, "dividend"),
-    fetchExchangeNewsSince(NOTICES_FROM),
-    db
-      .collection<Security>("securities")
-      .find({}, { projection: { _id: 0, companyCode: 1, name: 1 } })
-      .toArray(),
-  ]);
-
-  // Both feeds, the general one narrowed to stories that mention a payout,
-  // deduplicated by the article each came from.
-  const notices = [...filed, ...general.filter((n) => DIVIDEND_PHRASE.test(n.title))];
-  const seen = new Set<string>();
-
-  const listings: Listing[] = securities
-    .map((s) => ({ name: normalize(s.name), companyCode: s.companyCode }))
-    .filter((listing) => listing.name.length > 0);
-  const exact = new Map(listings.map((l) => [l.name, l.companyCode]));
-  const prefixes = listings.filter((l) => l.name.length >= MIN_DISTINCTIVE_CHARS);
-  const spaceless = unambiguousSpaceless(prefixes);
-  const byCompany: Record<string, Dividend[]> = {};
-
-  // Whose notice, and how much — resolved before anything is totalled,
-  // because the ones that need their article read are fetched together
-  // rather than one at a time down the loop.
-  const declarations = await resolveAmounts(
-    notices.filter((notice) => {
-      if (seen.has(notice.url)) return false;
-      seen.add(notice.url);
-      return companyOf(notice.title, exact, prefixes, spaceless) !== null;
-    }),
+/** Two histories of the same company, the new declarations added to the old. */
+function merged(
+  stored: Record<string, Dividend[]>,
+  declared: { companyCode: number; row: Dividend }[],
+): Record<string, Dividend[]> {
+  const byCompany: Record<string, Dividend[]> = Object.fromEntries(
+    Object.entries(stored).map(([code, rows]) => [code, rows.map((row) => ({ ...row }))]),
   );
 
-  for (const { notice, amount } of declarations) {
-    const companyCode = companyOf(notice.title, exact, prefixes, spaceless)!;
-    const year = profitYear(notice.title, notice.date);
+  for (const { companyCode, row } of declared) {
     const list = (byCompany[companyCode] ??= []);
-    const existing = list.find((d) => d.year === year);
+    const existing = list.find((d) => d.year === row.year);
 
     // Added, not replaced. АПУ, Сүү, ТТЛ and others declare twice a year —
     // an interim on the first half and a final on the second — and keeping
@@ -435,61 +403,116 @@ async function computeDividends(
     // reported the wrong half, too: the rule was "newest wins", so a year
     // showed one instalment and dropped the other.
     if (existing) {
-      existing.amount += amount;
-      existing.payments += 1;
+      // Summing floats leaves a tail a stated figure did not have:
+      // 44 + 55 is 99 but 5.14 + 7.36 is 12.500000000000002.
+      existing.amount = Math.round((existing.amount + row.amount) * 1e6) / 1e6;
+      existing.payments += row.payments;
       // The year's link points at its most recent notice.
-      if (notice.date > existing.date) {
-        existing.date = notice.date;
-        existing.url = notice.url;
+      if (row.date > existing.date) {
+        existing.date = row.date;
+        existing.url = row.url;
       }
       continue;
     }
-    list.push({
-      year,
-      amount,
-      payments: 1,
-      yieldPct: null,
-      url: notice.url,
-      date: notice.date,
-    });
+    list.push({ ...row });
   }
 
   for (const list of Object.values(byCompany)) {
-    // Summing floats reintroduces the tail a rounded figure did not have:
-    // 44 + 55 is 99 but 5.14 + 7.36 is 12.500000000000002.
-    for (const row of list) row.amount = Math.round(row.amount * 1e6) / 1e6;
     list.sort((a, b) => b.year - a.year);
     list.splice(KEEP_YEARS);
   }
   return byCompany;
 }
 
-/** Reads the stored declarations, rebuilding them when they have gone stale. */
+/**
+ * Where reading picks up, given what is stored.
+ *
+ * A snapshot from before this was kept was read in full on the day it was
+ * built, so it is read from the day after: that day's notices are in it under
+ * the old site's addresses, and could not be recognised as the same ones.
+ * One with nothing in it was built while the newsroom could not be read, and
+ * its date says nothing.
+ */
+function readingFrom(
+  cached: Pick<DividendSnapshot, "byCompany" | "computedAt" | "readThrough"> | null,
+  today: string,
+): string {
+  if (cached?.readThrough) return cached.readThrough;
+  if (cached && Object.keys(cached.byCompany).length > 0) {
+    return shiftDays(ulaanbaatarDay(cached.computedAt), 1);
+  }
+  return shiftDays(today, -FIRST_READ_DAYS);
+}
+
+/** Who each notice is about and what it declares. */
+async function declarationsIn(
+  db: Db,
+  notices: ExchangeNewsItem[],
+): Promise<{ companyCode: number; row: Dividend }[]> {
+  const securities = await db
+    .collection<Security>("securities")
+    .find({}, { projection: { _id: 0, companyCode: 1, name: 1 } })
+    .toArray();
+  const listings: Listing[] = securities
+    .map((s) => ({ name: normalize(s.name), companyCode: s.companyCode }))
+    .filter((listing) => listing.name.length > 0);
+  const exact = new Map(listings.map((l) => [l.name, l.companyCode]));
+  const prefixes = listings.filter((l) => l.name.length >= MIN_DISTINCTIVE_CHARS);
+  const spaceless = unambiguousSpaceless(prefixes);
+
+  // Whose notice, and how much — resolved before anything is totalled,
+  // because the ones that need their article read are fetched together
+  // rather than one at a time down the loop.
+  const resolved = await resolveAmounts(
+    notices.filter((n) => companyOf(n.title, exact, prefixes, spaceless) !== null),
+  );
+  return resolved.map(({ notice, amount }) => ({
+    companyCode: companyOf(notice.title, exact, prefixes, spaceless)!,
+    row: {
+      year: profitYear(notice.title, notice.date),
+      amount,
+      payments: 1,
+      yieldPct: null,
+      url: notice.url,
+      date: notice.date,
+    },
+  }));
+}
+
+export const __testing = { merged, readingFrom };
+
+/** Reads the stored declarations, building them where there are none. */
 async function getAllDividends(db: Db): Promise<Record<string, Dividend[]>> {
   const cached = await db
     .collection<DividendSnapshot>("marketSnapshots")
     .findOne({ key: SNAPSHOT_KEY });
 
-  // Anything stored is served, however old. Building this walks the exchange's
-  // whole news archive — eleven pages of five hundred, eight seconds measured
-  // — and a company page must not sit behind that. `refreshDividendsIfStale`
-  // does it after the response instead.
-  if (cached?.schemaVersion === SCHEMA_VERSION) return cached.byCompany;
-
-  // Nothing servable: either the archive has never been read or the stored
-  // shape predates a change to what these rows mean. Both are worth waiting
-  // for once, because the alternative is an empty card.
-  try {
-    return await rebuildDividends(db);
-  } catch (err) {
-    console.error("dividend notices unavailable", err);
-    return cached?.byCompany ?? {};
-  }
+  // Anything stored is served, however old: reading the newsroom takes
+  // seconds and a company page must not sit behind that.
+  // `refreshDividendsIfStale` does it after the response instead.
+  return cached?.schemaVersion === SCHEMA_VERSION ? cached.byCompany : {};
 }
 
-async function rebuildDividends(db: Db): Promise<Record<string, Dividend[]>> {
-  const byCompany = await computeDividends(db);
-  await db.collection<DividendSnapshot>("marketSnapshots").updateOne(
+async function updateDividends(db: Db): Promise<void> {
+  const snapshots = db.collection<DividendSnapshot>("marketSnapshots");
+  const found = await snapshots.findOne({ key: SNAPSHOT_KEY });
+  const cached = found?.schemaVersion === SCHEMA_VERSION ? found : null;
+
+  // Throws where the newsroom cannot be read, which leaves what is stored as
+  // it is. It used to come back empty instead, and an empty answer was stored
+  // over the whole history.
+  const from = readingFrom(cached, ulaanbaatarDay(new Date()));
+  const news = await fetchExchangeNewsSince(from);
+  const counted = new Set(cached?.countedOnDay ?? []);
+  const notices = news.filter((n) => DIVIDEND_PHRASE.test(n.title) && !counted.has(n.url));
+  const byCompany = merged(cached?.byCompany ?? {}, await declarationsIn(db, notices));
+
+  const readThrough = news.reduce((day, n) => (n.date > day ? n.date : day), from);
+  const countedOnDay = [
+    ...(readThrough === from ? counted : []),
+    ...notices.filter((n) => n.date === readThrough).map((n) => n.url),
+  ];
+  await snapshots.updateOne(
     { key: SNAPSHOT_KEY },
     {
       $set: {
@@ -497,33 +520,48 @@ async function rebuildDividends(db: Db): Promise<Record<string, Dividend[]>> {
         byCompany,
         computedAt: new Date(),
         schemaVersion: SCHEMA_VERSION,
+        readThrough,
+        countedOnDay,
       },
     },
     { upsert: true },
   );
-  return byCompany;
+  console.log(
+    `dividends: ${notices.length} notices read from ${from} to ${readThrough}; ` +
+      `${Object.keys(byCompany).length} companies held`,
+  );
 }
 
+/** A newsroom that could not be read is not asked again on the next page view. */
+const RETRY_MS = 30 * 60 * 1000;
+let attemptedAt = 0;
+
 /**
- * Rereads the archive when what is stored has gone stale, and otherwise does
- * one indexed read and nothing else.
+ * Reads what has been declared since the last time, when that was a day ago
+ * or more, and otherwise does one indexed read and nothing else.
  *
  * For calling after a response has been sent. A declaration is an annual
  * event; a day-old answer is the same answer, and nobody should watch a
  * spinner for the difference.
  */
 export async function refreshDividendsIfStale(db: Db): Promise<boolean> {
+  if (Date.now() - attemptedAt < RETRY_MS) return false;
   const cached = await db
     .collection<DividendSnapshot>("marketSnapshots")
-    .findOne({ key: SNAPSHOT_KEY }, { projection: { computedAt: 1, schemaVersion: 1 } });
+    .findOne(
+      { key: SNAPSHOT_KEY },
+      { projection: { computedAt: 1, schemaVersion: 1, readThrough: 1 } },
+    );
 
   const current =
     cached?.schemaVersion === SCHEMA_VERSION &&
+    cached.readThrough !== undefined &&
     Date.now() - cached.computedAt.getTime() < CACHE_MS;
   if (current) return false;
 
+  attemptedAt = Date.now();
   try {
-    await rebuildDividends(db);
+    await updateDividends(db);
     return true;
   } catch (err) {
     console.error("background dividend refresh failed", err);

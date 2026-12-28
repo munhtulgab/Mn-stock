@@ -1,6 +1,7 @@
 import type { Db } from "mongodb";
-import { fetchIndexSeries, INDEX_KEYS, type IndexKey } from "@/lib/mse/indices";
-import { fetchLiveIndexTable, type LiveIndexTable } from "@/lib/mse/movers";
+import { getIndexSeries, type IndexSeries } from "@/lib/indexHistory";
+import { fetchLiveIndices, type LiveIndex } from "@/lib/marketinfo/indices";
+import { INDEX_KEYS, type IndexKey } from "@/lib/mse/indices";
 import { mondayOf, previousMonth, shiftDays, ulaanbaatarDay } from "@/lib/day";
 import type { PricePoint, Security } from "@/lib/types";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
@@ -227,39 +228,33 @@ function furtherOn(
   return fresh.to >= stored.to ? fresh : stored;
 }
 
-type IndexSeries = Awaited<ReturnType<typeof fetchIndexSeries>>;
-
-/** Where the exchange's own running index table puts each index. */
-const LIVE_LEVELS: Record<IndexKey, keyof LiveIndexTable> = {
-  top20: "top20Unit",
-  mseA: "mseAUnit",
-  mseB: "mseBUnit",
-};
-
 /**
- * The index histories with the running levels appended as the newest session.
+ * The index histories with the feed's levels as their newest session.
  *
- * The same lag the prices have: the exchange publishes an index point for a
- * day once that day has shut, so a review whose window now reaches the live
- * session found no index point inside it and printed no index tiles at all.
- * The exchange's own running table carries the levels in the meantime.
+ * The feed states the close before alongside each level, and where the history
+ * holds nothing earlier that close goes in ahead of it — dated to the day
+ * before, which is all a move measured from it needs to know. Without that a
+ * session at the start of the history would be measured from itself and read
+ * as no move at all.
  */
 function withLiveIndexLevels(
   series: IndexSeries,
-  table: LiveIndexTable | null,
-  date: string | null,
+  levels: Map<IndexKey, LiveIndex>,
 ): IndexSeries {
-  if (!table || !date) return series;
-
   const out: IndexSeries = { ...series };
-  for (const { key } of INDEX_KEYS) {
-    const points = out[key];
-    const value = table[LIVE_LEVELS[key]];
-    if (!points || points.length === 0 || !(value > 0)) continue;
-    const last = points[points.length - 1];
-    if (last.date > date) continue;
-    const point = { date, value, high: value, low: value };
-    out[key] = last.date === date ? [...points.slice(0, -1), point] : [...points, point];
+  for (const { key, date, value, previousClose, high, low } of levels.values()) {
+    if (!date || !(value > 0)) continue;
+    const points = (out[key] ?? []).filter((point) => point.date !== date);
+    if (points.some((point) => point.date > date)) continue;
+    if (points.length === 0 && previousClose !== null && previousClose > 0) {
+      points.push({
+        date: shiftDays(date, -1),
+        value: previousClose,
+        high: previousClose,
+        low: previousClose,
+      });
+    }
+    out[key] = [...points, { date, value, high: high ?? value, low: low ?? value }];
   }
   return out;
 }
@@ -271,8 +266,12 @@ function indexMoves(series: IndexSeries, from: string, to: string): ReviewIndex[
     if (!points || points.length === 0) return [];
     const inside = points.filter((p) => p.date >= from && p.date <= to);
     if (inside.length === 0) return [];
+    // Without a level from before the window there is no move to state: one
+    // measured from inside it would be part of the period under the name of
+    // the whole.
     const before = points.filter((p) => p.date < from).at(-1);
-    const base = before?.value ?? inside[0].value;
+    if (!before) return [];
+    const base = before.value;
     // The window's own last point, not the newest one there is: a month that
     // closed in July did not end at today's level.
     const last = inside.at(-1)!.value;
@@ -437,17 +436,16 @@ async function computeMarketReviews(
   // One read of the index histories for all three windows: asking again is
   // another chance for an index to drop out, and the cards then disagree
   // about which indices exist.
-  const stored = await fetchIndexSeries().catch((err) => {
-    console.error("index series unavailable for the review", err);
-    return {} as IndexSeries;
-  });
+  const [stored, levels] = await Promise.all([
+    getIndexSeries(db).catch((err): IndexSeries => {
+      console.error("index series unavailable for the review", err);
+      return {};
+    }),
+    fetchLiveIndices().catch(() => new Map<IndexKey, LiveIndex>()),
+  ]);
   // Reaching the same session the prices now do, so the day's card has its
   // three index tiles rather than nothing where they belong.
-  const series = withLiveIndexLevels(
-    stored,
-    liveDate ? await fetchLiveIndexTable().catch(() => null) : null,
-    liveDate,
-  );
+  const series = withLiveIndexLevels(stored, levels);
 
   // Not `to`: that is the newest session held, which during and after a
   // trading day is today's. See {@link lastSessionBefore}.
@@ -482,4 +480,4 @@ async function computeMarketReviews(
   };
 }
 
-export const __testing = { lastSessionBefore, furtherOn };
+export const __testing = { lastSessionBefore, furtherOn, withLiveIndexLevels, indexMoves };

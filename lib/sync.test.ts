@@ -271,5 +271,6 @@ test("a security that did not trade, or states no date, has no session", () => {
   assert.equal(liveSessionPoint({ ...apu, volume: null }, evening), null);
   assert.equal(liveSessionPoint({ ...apu, price: null }, evening), null);
   assert.equal(liveSessionPoint({ ...apu, at: null }, evening), null);
+  assert.equal(liveSessionPoint({ ...apu, bookSymbol: null }, evening), null, "dated by the clock");
   assert.equal(liveSessionPoint({ ...apu, at: "2026-12-29T10:00:00+08:00" }, evening), null);
 });

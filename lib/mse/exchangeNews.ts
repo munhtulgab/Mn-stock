@@ -1,17 +1,19 @@
-import { callMseAction, callMseActionWithText } from "./action";
+import * as cheerio from "cheerio";
+import { fetchMseSitePage, SITE } from "./client";
 
 /**
  * The exchange's own newsroom.
  *
  * `fetchCompanyNews` reads the notices listed on one security's profile; this
  * is the market-wide feed the site itself shows at /news — daily trading
- * reports, primary-market results, listing and dividend notices. It comes
- * from the same data fetcher as the indices, with the parameters the site's
- * news page uses: without `orderby` and `perpage` the endpoint answers
- * "Server Error" rather than an empty list.
+ * reports, primary-market results, listing and dividend notices.
+ *
+ * It is read off the page. Until autumn 2026 it came from the site's internal
+ * data fetcher, which went when the exchange rebuilt its site; what replaced
+ * it is under /_next and /api, which the site's robots.txt asks automated
+ * readers to leave alone. The newsroom's own pages it allows, and they arrive
+ * with the list already in them, nine stories to a page.
  */
-
-const ARTICLE_BASE = "https://mse.mn/news";
 
 export interface ExchangeNewsItem {
   title: string;
@@ -22,100 +24,161 @@ export interface ExchangeNewsItem {
   url: string;
 }
 
-interface ApiNews {
-  data?: { id?: number; date?: string; title?: string; description?: string }[];
-}
-
-function isNewsPage(value: unknown): value is ApiNews {
-  const data = (value as ApiNews)?.data;
-  return (
-    Array.isArray(data) &&
-    data.length > 0 &&
-    typeof data[0]?.title === "string" &&
-    typeof data[0]?.date === "string"
-  );
-}
-
 function clean(text: string | undefined): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
 }
 
 /**
- * Newest first. `category` narrows to one of the site's own tabs — "event",
- * "dividend", "interview" — and is omitted for everything.
+ * The last part of an article's address, which is what names it.
+ *
+ * Null for the numbered addresses of the old site: those answer "Хуудас
+ * олдсонгүй" now, so an item still carrying one has nothing to be read from.
  */
-export async function fetchExchangeNews(
-  limit = 30,
-  category?: string,
-): Promise<ExchangeNewsItem[]> {
-  return fetchExchangeNewsPage(1, limit, category);
+export function articleSlug(url: string): string | null {
+  const match = /^https?:\/\/(?:www\.)?mse\.mn\/news\/([^/?#]+)/.exec(url);
+  return match && !/^\d+$/.test(match[1]) ? match[1] : null;
 }
 
-async function fetchExchangeNewsPage(
-  page: number,
-  perPage: number,
-  category?: string,
-): Promise<ExchangeNewsItem[]> {
-  const parameter =
-    `?lang=mn&orderby=DESC&page=${page}&perpage=${perPage}` +
-    (category ? `&category=${category}` : "");
-
-  const answer = await callMseAction("news", parameter, isNewsPage);
-  if (!answer) return [];
-
-  return (answer.data ?? [])
-    .filter((n) => n.id && n.title)
-    .map((n) => ({
-      title: clean(n.title),
-      description: clean(n.description),
-      date: clean(n.date).slice(0, 10),
-      url: `${ARTICLE_BASE}/${n.id}`,
-    }));
+/** "2026 оны 12 сарын 28" or "2026-12-28", as `2026-12-28`. */
+function statedDate(text: string): string | null {
+  const match =
+    /^(\d{4})\s*оны\s*(\d{1,2})\s*(?:дугаар|дүгээр)?\s*сарын\s*(\d{1,2})$/i.exec(text) ??
+    /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return null;
+  return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
 }
 
-/** Items a page asks for. The endpoint serves 500 without complaint. */
-const PAGE_SIZE = 500;
+/** The labels a card carries besides its own words. */
+const BADGES = new Set([
+  "Шинэ мэдээ",
+  "Зах зээл",
+  "Мэдээ мэдээлэл",
+  "Ногдол ашиг",
+  "Хувьцаат компани",
+  "Үйл явдал",
+  "Нийтлэл, ярилцлага",
+  "Дүрст",
+  "Дэлгэрэнгүй",
+]);
 
 /**
- * A ceiling on the walk, so a feed that stops answering with dates — or
- * starts answering with the same page forever — cannot spin. Sixteen pages
- * reached 2011 when this was measured, which is the whole archive.
+ * The stories on one page of the newsroom.
+ *
+ * Each card is one link holding a picture, a category, a date, the headline
+ * and the standfirst — in that order on every card but the first, which puts
+ * the date last. So the parts are told apart by what they are and not by
+ * where they stand: the date reads as one, the labels are a known set, and
+ * the headline is the first thing left.
  */
-const MAX_PAGES = 20;
+export function parseNewsPage(html: string): ExchangeNewsItem[] {
+  const $ = cheerio.load(html);
+  const items = new Map<string, ExchangeNewsItem>();
+
+  $("a[href]").each((_, link) => {
+    let url: string;
+    try {
+      url = new URL($(link).attr("href")!, SITE).toString();
+    } catch {
+      return;
+    }
+    if (!articleSlug(url) || items.has(url)) return;
+
+    let date: string | null = null;
+    const words: string[] = [];
+    $(link)
+      .find("*")
+      .addBack()
+      .each((_, el) => {
+        const own = clean(
+          $(el)
+            .contents()
+            .filter((_, node) => node.type === "text")
+            .text(),
+        );
+        if (!own || own === "·") return;
+        const stated = statedDate(own);
+        if (stated) date ??= stated;
+        else if (!BADGES.has(own)) words.push(own);
+      });
+
+    const alt = clean($(link).find("img[alt]").first().attr("alt"));
+    const title = words.find((w) => w === alt) ?? words[0] ?? alt;
+    if (!title || !date) return;
+    items.set(url, {
+      title,
+      description: words.find((w) => w !== title) ?? "",
+      date,
+      url,
+    });
+  });
+
+  return [...items.values()];
+}
+
+/** Stories to a page, as the site lays them out. */
+const PER_PAGE = 9;
+/** Pages one call for "the latest" may cost. */
+const LATEST_PAGES = 5;
+/**
+ * How long a page of the list is reused.
+ *
+ * The news tab asks for this on every render. The exchange publishes a
+ * handful of stories a day, so ten minutes is never far behind it.
+ */
+const PAGE_TTL_MS = 10 * 60 * 1000;
+const pages = new Map<number, { at: number; items: Promise<ExchangeNewsItem[]> }>();
+
+function newsPage(page: number): Promise<ExchangeNewsItem[]> {
+  const held = pages.get(page);
+  if (held && Date.now() - held.at < PAGE_TTL_MS) return held.items;
+
+  const items = fetchMseSitePage(page === 1 ? "/news" : `/news?page=${page}`).then(
+    (html) => {
+      const found = parseNewsPage(html);
+      // The newsroom is never empty, so a page with nothing on it is a page
+      // this can no longer read — which has to be said, not stored.
+      if (found.length === 0) throw new Error(`no stories read from news page ${page}`);
+      return found;
+    },
+  );
+  pages.set(page, { at: Date.now(), items });
+  items.catch(() => {
+    if (pages.get(page)?.items === items) pages.delete(page);
+  });
+  return items;
+}
+
+function distinct(items: ExchangeNewsItem[]): ExchangeNewsItem[] {
+  return [...new Map(items.map((item) => [item.url, item])).values()];
+}
+
+/** The latest stories, newest first. */
+export async function fetchExchangeNews(limit = 30): Promise<ExchangeNewsItem[]> {
+  const count = Math.min(Math.ceil(limit / PER_PAGE), LATEST_PAGES);
+  // The first page is the answer; the rest only lengthen it.
+  const [first, ...rest] = await Promise.all(
+    Array.from({ length: count }, (_, i) =>
+      i === 0 ? newsPage(1) : newsPage(i + 1).catch(() => []),
+    ),
+  );
+  return distinct([first, ...rest].flat()).slice(0, limit);
+}
 
 /**
- * Everything the newsroom has published since `from`, oldest page last.
- *
- * `perpage` alone does not reach back: asking for fifteen hundred returns the
- * same fifteen hundred as asking for five hundred three times would have
- * given for the first page, and the feed stops there. `page` is what moves,
- * and nothing here was using it — the dividend history was built from one
- * page of 120 and reached 2024, which is why a company that has paid every
- * year since it listed showed two.
- *
- * Paged rather than sliced by count because the density is not constant: the
- * exchange publishes a daily trading report plus whatever else happened, so
- * five hundred items is fifteen months at one end of the archive and eight at
- * the other.
+ * A ceiling on the walk back, so a list that stops moving cannot spin. Sixty
+ * pages is about four months of the newsroom.
  */
-export async function fetchExchangeNewsSince(
-  from: string,
-  category?: string,
-): Promise<ExchangeNewsItem[]> {
+const MAX_PAGES = 60;
+
+/** Everything published since `from`, one page at a time. */
+export async function fetchExchangeNewsSince(from: string): Promise<ExchangeNewsItem[]> {
   const all: ExchangeNewsItem[] = [];
-
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const items = await fetchExchangeNewsPage(page, PAGE_SIZE, category);
-    // An empty page is the end of the archive, and is also what a failed
-    // call looks like. Either way there is nothing further back to have.
-    if (items.length === 0) break;
+    const items = await newsPage(page);
     all.push(...items);
-
-    const oldest = items.reduce((a, b) => (a.date < b.date ? a : b)).date;
-    if (oldest <= from) break;
+    if (items.some((item) => item.date < from)) break;
   }
-
-  return all;
+  return distinct(all).filter((item) => item.date >= from);
 }
 
 /* -------------------------------------------------------------------------
@@ -123,10 +186,9 @@ export async function fetchExchangeNewsSince(
 
    The listing gives a headline and a standfirst; the report itself — how many
    companies rose, which ones moved furthest, what the bond and mining
-   sessions did — is only in the article, behind a separate call. It comes
-   back as editor HTML, which is turned into paragraphs and bullets here so
-   the page can render it as its own markup rather than trusting a foreign
-   document's tags.
+   sessions did — is only on the article's own page. Its editor HTML is
+   turned into paragraphs and bullets here so the page can render it as its
+   own markup rather than trusting a foreign document's tags.
    ------------------------------------------------------------------------- */
 
 /**
@@ -142,38 +204,13 @@ export type ArticleBlock =
   | { kind: "table"; rows: string[][] };
 
 export interface ExchangeArticle {
-  id: number;
+  /** The article's name in its address; see {@link articleSlug}. */
+  id: string;
   title: string;
   /** YYYY-MM-DD as stated. */
   date: string;
-  /**
-   * `YYYY-MM-DDTHH:MM` when the article states an hour.
-   *
-   * The listing gives a day and nothing more; the hour a notice went out is
-   * only on the article itself, which is why a feed built from the listing
-   * alone has rows with no time on them.
-   */
-  publishedAt?: string;
   url: string;
   body: ArticleBlock[];
-}
-
-interface ApiArticle {
-  id?: number;
-  title?: string;
-  description?: string;
-  date?: string;
-}
-
-function isArticle(value: unknown): value is ApiArticle {
-  const article = value as ApiArticle;
-  return (
-    !!article &&
-    typeof article === "object" &&
-    !Array.isArray(article) &&
-    typeof article.title === "string" &&
-    typeof article.description === "string"
-  );
 }
 
 const ENTITIES: Record<string, string> = {
@@ -272,62 +309,45 @@ function tableRows(html: string): string[][] {
   return rows;
 }
 
-export async function fetchExchangeArticle(
-  id: number,
-): Promise<ExchangeArticle | null> {
-  const payload = await callMseActionWithText("singleNews", `?id=${id}`, isArticle);
-  if (!payload) return null;
+/**
+ * An article out of its page: the headline, the day under it, and the body —
+ * the element holding most of the page's paragraphs and tables, which is what
+ * tells it from the standfirst and the furniture around it.
+ */
+export function parseArticlePage(html: string, id: string): ExchangeArticle | null {
+  const $ = cheerio.load(html);
+  const heading = $("h1").first();
+  const title = clean(heading.text());
+  if (!title) return null;
+  const main = heading.closest("main").length > 0 ? heading.closest("main") : $("body");
 
-  const article = payload.value as ApiArticle;
-  // The body is long enough that the reply carries it as its own row and
-  // leaves a reference here.
-  const reference = /^\$(\d+)$/.exec(article.description ?? "");
-  const html = reference
-    ? (payload.text.get(reference[1]) ?? "")
-    : (article.description ?? "");
+  let date = "";
+  main.find("*").each((_, el) => {
+    if (date || $(el).children().length > 0) return;
+    date = statedDate(clean($(el).text())) ?? "";
+  });
 
-  const stated = clean(article.date);
+  let body: ReturnType<typeof main.find> | null = null;
+  let most = 0;
+  main.find("div, article, section").each((_, el) => {
+    if ($(el).find("h1").length > 0) return;
+    const parts = $(el).children("p, ul, ol, table, h2, h3, h4, div:has(> table)").length;
+    if (parts > most) {
+      most = parts;
+      body = $(el) as unknown as typeof body;
+    }
+  });
+  if (!body || !date) return null;
+
   return {
     id,
-    title: clean(article.title),
-    date: stated.slice(0, 10),
-    publishedAt: articleTime(stated),
-    url: `${ARTICLE_BASE}/${id}`,
-    body: articleBlocks(html),
+    title,
+    date,
+    url: `${SITE}/news/${id}`,
+    body: articleBlocks($.html(body)),
   };
 }
 
-/** `2026-08-05 17:35:06` to `2026-08-05T17:35`, or nothing if no hour is given. */
-function articleTime(stated: string): string | undefined {
-  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/.exec(stated);
-  return match ? `${match[1]}T${match[2]}` : undefined;
-}
-
-/** How many articles are asked for their hour at once. */
-const TIME_LOOKUP_CONCURRENCY = 6;
-
-/**
- * The hour each of these articles went out, for the ones that state it.
- *
- * There is no lighter call than the article itself — the listing simply does
- * not carry the time — so this is only ever asked about headlines that have
- * just arrived, and the answer is kept with the story from then on.
- */
-export async function fetchArticleTimes(
-  ids: number[],
-): Promise<Map<number, string>> {
-  const times = new Map<number, string>();
-  const queue = [...ids];
-
-  const worker = async () => {
-    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-      const article = await fetchExchangeArticle(id).catch(() => null);
-      if (article?.publishedAt) times.set(id, article.publishedAt);
-    }
-  };
-
-  await Promise.all(
-    Array.from({ length: Math.min(TIME_LOOKUP_CONCURRENCY, queue.length) }, worker),
-  );
-  return times;
+export async function fetchExchangeArticle(id: string): Promise<ExchangeArticle | null> {
+  return parseArticlePage(await fetchMseSitePage(`/news/${id}`), id);
 }

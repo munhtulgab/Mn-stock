@@ -1,6 +1,6 @@
 import type { Db } from "mongodb";
 import type { Financials, PricePoint, Security } from "@/lib/types";
-import { fetchIndexSeries } from "@/lib/mse/indices";
+import { getIndexSeries, type IndexSeries } from "@/lib/indexHistory";
 import { getDividendHistory, type Dividend } from "@/lib/dividends";
 import { classifySector, resolveSector, type SectorKey } from "./sectors";
 import { getTdbLatest, getTdbProfile } from "@/lib/tdb/store";
@@ -299,7 +299,7 @@ async function loadMarketContext(db: Db): Promise<MarketContext> {
       db.collection<Security>("securities").find({ status: "active" }).toArray(),
       // The market's own series, for the beta. Its absence costs one figure,
       // not the page.
-      fetchIndexSeries().catch(() => ({})),
+      getIndexSeries(db).catch((): IndexSeries => ({})),
       // Datalab's closed years: the stated industry, the liquidity ratios MSE
       // does not publish, and last year's figures to measure a change against.
       getTdbLatest(db).catch(
@@ -325,8 +325,7 @@ async function loadMarketContext(db: Db): Promise<MarketContext> {
     financialsByCompany,
     latestPrices,
     tdb,
-    top20:
-      (indices as Record<string, { date: string; value: number }[]>).top20 ?? [],
+    top20: indices.top20 ?? [],
     ratiosByCompany,
     riskBenchmark,
   };

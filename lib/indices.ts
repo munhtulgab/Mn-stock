@@ -1,12 +1,25 @@
 import type { Db } from "mongodb";
-import { fetchIndexSeries, INDEX_KEYS, type IndexKey } from "@/lib/mse/indices";
-import { fetchLiveIndices } from "@/lib/marketinfo/indices";
-import { fetchLiveIndexTable, type LiveIndexTable } from "@/lib/mse/movers";
+import { getIndexSeries, recordIndexLevels } from "@/lib/indexHistory";
+import { INDEX_KEYS, type IndexKey, type IndexPoint } from "@/lib/mse/indices";
+import { fetchLiveIndices, type LiveIndex } from "@/lib/marketinfo/indices";
+import { shiftDays } from "@/lib/day";
 
 /** Trading days drawn in a card's mini trend line. */
 const SPARKLINE_POINTS = 30;
 const SNAPSHOT_KEY = "marketIndices";
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+
+/** What a page waits for the running levels before showing the stored ones. */
+const PAGE_BUDGET_MS = 3_500;
+
+/**
+ * How far apart two points of a trend line may be and still be neighbours.
+ *
+ * Past a long holiday, a line that stopped is not one to carry on from: the
+ * next level would be drawn beside one from weeks before as though it were
+ * the following day.
+ */
+const MAX_GAP_DAYS = 10;
 
 export interface MarketIndexView {
   key: IndexKey;
@@ -27,123 +40,74 @@ interface IndexSnapshot {
   computedAt: Date;
 }
 
-async function computeMarketIndices(): Promise<MarketIndexView[]> {
-  const series = await fetchIndexSeries();
-
-  return INDEX_KEYS.flatMap(({ key, label }) => {
-    const points = series[key];
-    if (!points || points.length === 0) return [];
-
-    const last = points[points.length - 1];
-    const prev = points.length > 1 ? points[points.length - 2] : null;
-    const change = prev ? last.value - prev.value : null;
-
-    return [
-      {
-        key,
-        label,
-        value: last.value,
-        date: last.date,
-        change,
-        changePct:
-          prev && prev.value > 0 ? ((last.value - prev.value) / prev.value) * 100 : null,
-        sparkline: points.slice(-SPARKLINE_POINTS).map((p) => p.value),
-      },
-    ];
-  });
-}
-
 /**
- * Index cards served from a stored snapshot. MSE publishes one index point per
- * trading day, so scraping the full history on every page view would be an
- * expensive way to learn nothing new.
- */
-/**
- * Replaces the stored level with the running one where marketinfo has it.
+ * One card, brought up to the level the feed states.
  *
- * The exchange's series ends at the previous session, so on its own the
- * cards would show yesterday's level all through today's trading. The
- * series is still what draws the trend line; only the headline figure and
- * its change come from the live feed, with today's point appended so the
- * line ends where the number says it does.
+ * The line carries on from the stored one where that is recent. Otherwise it
+ * is drawn from the app's own history, and where that is too young to draw,
+ * from the previous close the feed states alongside the level.
  */
-const EXCHANGE_LEVELS: Record<
-  IndexKey,
-  [keyof LiveIndexTable, keyof LiveIndexTable, keyof LiveIndexTable]
-> = {
-  top20: ["top20Unit", "top20Change", "top20Percent"],
-  mseA: ["mseAUnit", "mseAChange", "mseAPercent"],
-  mseB: ["mseBUnit", "mseBChange", "mseBPercent"],
-};
+function brought(
+  label: string,
+  stored: MarketIndexView | undefined,
+  live: LiveIndex,
+  history: IndexPoint[],
+): MarketIndexView {
+  const date = live.date ?? stored?.date ?? "";
+  const joins = stored !== undefined && stored.date >= shiftDays(date, -MAX_GAP_DAYS);
 
-async function withLiveLevels(
-  indices: MarketIndexView[],
-): Promise<MarketIndexView[]> {
-  // The exchange's own front page first: it is the exchange, and it is
-  // current the moment the index moves. marketinfo is the fallback.
-  const table = await fetchLiveIndexTable().catch(() => null);
-  if (table) {
-    return indices.map((index) => {
-      const keys = EXCHANGE_LEVELS[index.key];
-      if (!keys) return index;
-      const [unit, change, percent] = keys;
-      const value = table[unit];
-      if (!Number.isFinite(value) || value <= 0) return index;
-      return {
-        ...index,
-        value,
-        change: table[change],
-        changePct: table[percent],
-        sparkline: [...index.sparkline.slice(0, -1), value],
-        live: true,
-      };
-    });
+  let line: number[];
+  if (joins) {
+    line = date > stored.date ? [...stored.sparkline, live.value] : [...stored.sparkline.slice(0, -1), live.value];
+  } else {
+    const before = history.filter((point) => point.date < date).map((point) => point.value);
+    if (before.length === 0 && live.previousClose !== null) before.push(live.previousClose);
+    line = [...before, live.value];
   }
 
-  let live: Awaited<ReturnType<typeof fetchLiveIndices>>;
-  try {
-    live = await fetchLiveIndices();
-  } catch {
-    return indices;
-  }
-  if (live.size === 0) return indices;
+  return {
+    key: live.key,
+    label,
+    value: live.value,
+    date,
+    change: live.change,
+    changePct: live.changePct,
+    sparkline: line.slice(-SPARKLINE_POINTS),
+    live: true,
+  };
+}
 
-  return indices.map((index) => {
-    const current = live.get(index.key);
-    if (!current) return index;
-    return {
-      ...index,
-      value: current.value,
-      change: current.change,
-      changePct: current.changePct,
-      date: current.date ?? index.date,
-      sparkline:
-        current.date && current.date > index.date
-          ? [...index.sparkline.slice(1), current.value]
-          : [...index.sparkline.slice(0, -1), current.value],
-      live: true,
-    };
+function cardsFrom(
+  stored: MarketIndexView[],
+  live: Map<IndexKey, LiveIndex>,
+  history: Partial<Record<IndexKey, IndexPoint[]>> = {},
+): MarketIndexView[] {
+  return INDEX_KEYS.flatMap(({ key, label }) => {
+    const before = stored.find((index) => index.key === key);
+    const level = live.get(key);
+    if (level) return [brought(label, before, level, history[key] ?? [])];
+    return before ? [before] : [];
   });
 }
 
+/**
+ * The index cards: the stored trend lines, ending at the running levels.
+ *
+ * Served from the snapshot whatever its age, because the level comes from the
+ * feed either way. {@link refreshMarketIndicesIfStale} keeps the snapshot
+ * itself moving once a page has been sent.
+ */
 export async function getMarketIndices(db: Db): Promise<MarketIndexView[]> {
-  const cached = await db
-    .collection<IndexSnapshot>("marketSnapshots")
-    .findOne({ key: SNAPSHOT_KEY });
-
-  // Whatever its age. The level on the card comes from the live feed either
-  // way, and rebuilding a stale trend line here put the home page behind a
-  // site that was not answering: five to nine seconds, on every visit, to
-  // end up showing this same snapshot. {@link refreshMarketIndicesIfStale}
-  // rebuilds it once the page has been sent.
-  if (cached) return withLiveLevels(cached.indices);
-
-  try {
-    return withLiveLevels(await rebuildSnapshot(db));
-  } catch (err) {
-    console.error("index refresh failed", err);
-    return [];
-  }
+  const [cached, live] = await Promise.all([
+    db.collection<IndexSnapshot>("marketSnapshots").findOne({ key: SNAPSHOT_KEY }),
+    Promise.race([
+      fetchLiveIndices(),
+      new Promise<Map<IndexKey, LiveIndex>>((resolve) =>
+        setTimeout(() => resolve(new Map()), PAGE_BUDGET_MS),
+      ),
+    ]).catch(() => new Map<IndexKey, LiveIndex>()),
+  ]);
+  return cardsFrom(cached?.indices ?? [], live);
 }
 
 /** Rebuilds the snapshot if it is due, for after a page has been sent. */
@@ -155,25 +119,33 @@ export async function refreshMarketIndicesIfStale(db: Db): Promise<void> {
   try {
     await refreshMarketIndices(db);
   } catch (err) {
-    // Yesterday's trend line beats none while MSE is unreachable or has
-    // redeployed behind a new action id.
     console.error("index refresh failed", err);
   }
 }
 
-async function rebuildSnapshot(db: Db): Promise<MarketIndexView[]> {
-  const indices = await computeMarketIndices();
-  await db
-    .collection<IndexSnapshot>("marketSnapshots")
-    .updateOne(
-      { key: SNAPSHOT_KEY },
-      { $set: { key: SNAPSHOT_KEY, indices, computedAt: new Date() } },
-      { upsert: true },
-    );
-  return indices;
+/**
+ * Stores the session's levels and rebuilds the snapshot from them (called
+ * after a price sync, and by the above).
+ */
+export async function refreshMarketIndices(db: Db): Promise<number> {
+  const live = await fetchLiveIndices();
+  // Nothing to say is not worth storing: it would only stamp an old snapshot
+  // as a new one.
+  if (live.size === 0) throw new Error("no index levels from the live feed");
+  await recordIndexLevels(db, live);
+
+  const snapshots = db.collection<IndexSnapshot>("marketSnapshots");
+  const [cached, history] = await Promise.all([
+    snapshots.findOne({ key: SNAPSHOT_KEY }),
+    getIndexSeries(db),
+  ]);
+  const indices = cardsFrom(cached?.indices ?? [], live, history);
+  await snapshots.updateOne(
+    { key: SNAPSHOT_KEY },
+    { $set: { key: SNAPSHOT_KEY, indices, computedAt: new Date() } },
+    { upsert: true },
+  );
+  return indices.length;
 }
 
-/** Rebuild the index snapshot immediately (called after a price sync). */
-export async function refreshMarketIndices(db: Db): Promise<number> {
-  return (await rebuildSnapshot(db)).length;
-}
+export const __testing = { cardsFrom, SPARKLINE_POINTS };

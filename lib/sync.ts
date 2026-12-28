@@ -4,7 +4,14 @@ import { fetchPriceHistory } from "@/lib/mse/prices";
 import { fetchLatestFinancials } from "@/lib/mse/financials";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { syncTdb, tdbIsStale } from "@/lib/tdb/store";
-import { shiftDays, ulaanbaatarDay, ulaanbaatarTime, weekdayIndex } from "@/lib/day";
+import {
+  SESSION_CLOSE,
+  SESSION_OPEN,
+  shiftDays,
+  ulaanbaatarDay,
+  ulaanbaatarTime,
+  weekdayIndex,
+} from "@/lib/day";
 import { fetchSecurityQuote } from "@/lib/mse/quote";
 import { MseRefusedError } from "@/lib/mse/client";
 import type { PricePoint } from "@/lib/types";
@@ -176,10 +183,6 @@ function stillPending(row: Session, published: Session | null): boolean {
   return !(row.close === published.close && row.previousClose === published.previousClose);
 }
 
-/** The exchange's session, Ulaanbaatar time. */
-const SESSION_OPEN = "10:00";
-const SESSION_CLOSE = "13:00";
-
 /**
  * The session the page heading is showing, by the clock: today's once the
  * bell has gone, the last weekday's before the next open and all weekend,
@@ -276,8 +279,13 @@ async function storeHeadingSession(
  * session — open, range, volume, turnover — so nothing here is inferred from
  * the clock except whether today's trading is over. A security that has not
  * traded reports its last close and no volume, and is not a session.
+ *
+ * Only marketinfo's own entries, which are the ones with a book code. The
+ * quotes that stand in for them when it is down are dated by this app, by
+ * the clock, and on a weekday holiday that date is wrong.
  */
 function liveSessionPoint(quote: LiveQuote, now: Date): PricePoint | null {
+  if (!quote.bookSymbol) return null;
   const date = quote.at?.slice(0, 10) ?? "";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
   const today = ulaanbaatarDay(now);

@@ -6,7 +6,7 @@ import {
   type NewsHeadline,
 } from "@/lib/mse/newsSources";
 import type { FacebookSpend } from "@/lib/mse/facebook";
-import { fetchArticleTimes, fetchExchangeNews } from "@/lib/mse/exchangeNews";
+import { fetchExchangeNews } from "@/lib/mse/exchangeNews";
 import { todayAndYesterday, ulaanbaatarDaysAgo, ulaanbaatarTime } from "@/lib/day";
 import { recordNotifications } from "@/lib/notifications";
 import { sendPushToAll } from "@/lib/push";
@@ -352,7 +352,7 @@ export async function refreshMarketNews(
     }));
 
   const fetched = [
-    ...(await withStatedTimes(exchangeItems, cached)),
+    ...withKnownTimes(exchangeItems, cached),
     ...(await collect(results, cutoff, symbols, settings.extraCaCerts)),
   ];
 
@@ -401,61 +401,24 @@ export async function refreshMarketNews(
 }
 
 /**
- * How many headlines are asked for their hour in one rebuild.
+ * Keeps the hour an exchange notice was already known to have gone out at.
  *
- * The listing states a day and no more; the hour is only on the article, one
- * call each. In the steady state that is the handful published since the last
- * rebuild, because a stated time is carried across rebuilds like the arrival
- * stamp. The cap is a ceiling on a first build rather than a budget: the
- * listing itself only returns thirty, six go at a time, and the whole lot
- * costs a couple of seconds inside a rebuild that already takes forty.
+ * The exchange states a day and no hour, on the list and on the article both,
+ * so a notice without one falls back to its arrival stamp when it is
+ * displayed and sorted.
  */
-const TIME_LOOKUPS_PER_RUN = 30;
-
-/** The article id out of `https://mse.mn/news/14850`. */
-function articleId(url: string): number | null {
-  const match = /\/news\/(\d+)(?:[/?#]|$)/.exec(url);
-  return match ? Number(match[1]) : null;
-}
-
-/**
- * Fills in the hour each exchange notice went out.
- *
- * A time already known from a previous rebuild is reused; the newest of what
- * is left is asked for, up to the cap. Anything still without one falls back
- * to its arrival stamp when it is displayed and sorted.
- */
-async function withStatedTimes(
+function withKnownTimes(
   items: MarketNewsItem[],
   previous: MarketNewsSnapshot | null,
-): Promise<MarketNewsItem[]> {
+): MarketNewsItem[] {
   const known = new Map(
     (previous?.items ?? [])
       .filter((item) => item.date.length > 10)
       .map((item) => [storyKey(item), item.date]),
   );
-
-  const carried = items.map((item) => {
+  return items.map((item) => {
     const before = known.get(storyKey(item));
     return before ? { ...item, date: before } : item;
-  });
-
-  const wanted = carried
-    .filter((item) => item.date.length === 10)
-    .map((item) => articleId(item.url))
-    .filter((id): id is number => id !== null)
-    .slice(0, TIME_LOOKUPS_PER_RUN);
-  if (wanted.length === 0) return carried;
-
-  const times = await fetchArticleTimes(wanted).catch((err) => {
-    console.error("article time lookup failed", err);
-    return new Map<number, string>();
-  });
-
-  return carried.map((item) => {
-    const id = articleId(item.url);
-    const at = id === null ? undefined : times.get(id);
-    return at ? { ...item, date: at } : item;
   });
 }
 
