@@ -309,10 +309,9 @@ function liveSessionPoint(quote: LiveQuote, now: Date): PricePoint | null {
  *
  * The table is one source, and from 20 December 2026 it answered 403 to this
  * app for every company. The heading does not cover that: it is only read
- * after the table has been, and only follows on from yesterday's close, so a
- * week without the table was a week without a single new price anywhere in
- * the app — while the feed the app already reads for its running prices had
- * every close, dated.
+ * after the table has been, and only follows on from the close before, so the
+ * stored history had no way to move — while the feed the app already reads
+ * for its running prices had the day's closes, dated.
  *
  * Marked provisional like the heading's, so the table's own row replaces it
  * as soon as one can be read, and never written over a published one.
