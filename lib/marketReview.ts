@@ -2,7 +2,13 @@ import type { Db } from "mongodb";
 import { getIndexSeries, type IndexSeries } from "@/lib/indexHistory";
 import { fetchLiveIndices, type LiveIndex } from "@/lib/marketinfo/indices";
 import { INDEX_KEYS, type IndexKey } from "@/lib/mse/indices";
-import { mondayOf, previousMonth, shiftDays, ulaanbaatarDay } from "@/lib/day";
+import {
+  mondayOf,
+  previousMonth,
+  shiftDays,
+  ulaanbaatarDay,
+  weekdayIndex,
+} from "@/lib/day";
 import type { PricePoint, Security } from "@/lib/types";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 
@@ -20,8 +26,10 @@ import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
  *
  * A period's change for a security is measured from the last close before it
  * opened, so a week that began on a Monday is measured from Friday's close
- * and not from Monday's own. Where no earlier close exists — a listing that
- * first traded inside the period — the first close in it is used instead.
+ * and not from Monday's own. That close is the one the exchange states with
+ * the first session inside the period; the store's own last close stands in
+ * where it states none, and the first close in the period where there is
+ * neither — a listing that first traded inside it.
  */
 
 export interface ReviewMover {
@@ -52,6 +60,11 @@ export interface MarketReview {
   gainers: ReviewMover[];
   losers: ReviewMover[];
   indices: ReviewIndex[];
+  /**
+   * The period's last weekday, set where the closes held stop well short of
+   * it. The figures are then for part of the period and the card says so.
+   */
+  cutShortOf?: string;
 }
 
 /**
@@ -90,7 +103,7 @@ const TOP = 3;
 const SNAPSHOT_KEY = "marketReviews";
 const CACHE_MS = 30 * 60 * 1000;
 /** Bump when the stored shape changes so old rows are rebuilt, not served. */
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 interface ReviewSnapshot {
   key: string;
@@ -101,7 +114,45 @@ interface ReviewSnapshot {
   computedAt: Date;
 }
 
-type Close = { date: string; close: number; turnover: number };
+type Close = {
+  date: string;
+  close: number;
+  turnover: number;
+  /** The close before this one, as the exchange states it beside the session. */
+  previousClose?: number | null;
+};
+
+/**
+ * What a period's move is measured from.
+ *
+ * The exchange's own previous close first, not the last one stored: the two
+ * are the same while the store is whole, and when it is not the stored one is
+ * from before the gap. With five weeks missing, the card for 28 December 2026
+ * gave MCH a day of +31.45%: its move since the last close held, not since
+ * the session before.
+ */
+function baseOf(inside: Close[], before: Close | undefined): number {
+  const stated = inside[0].previousClose;
+  if (stated && stated > 0) return stated;
+  return before?.close ?? inside[0].close;
+}
+
+/**
+ * Weekdays a period may be missing at its end before it counts as cut short.
+ * Three is the longest holiday the exchange takes.
+ */
+const HOLIDAY_WEEKDAYS = 3;
+
+/** The period's last weekday, where the sessions held stop well short of it. */
+function cutShortOf(last: string, to: string): string | undefined {
+  let end = to;
+  while (weekdayIndex(end) > 4) end = shiftDays(end, -1);
+  let missing = 0;
+  for (let day = shiftDays(last, 1); day <= end; day = shiftDays(day, 1)) {
+    if (weekdayIndex(day) <= 4) missing++;
+  }
+  return missing > HOLIDAY_WEEKDAYS ? end : undefined;
+}
 
 function buildReview(
   byCompany: Map<number, Close[]>,
@@ -127,7 +178,7 @@ function buildReview(
 
     // The close the period is measured from: the last one before it opened.
     const before = series.filter((p) => p.date < from).at(-1);
-    const base = before?.close ?? inside[0].close;
+    const base = baseOf(inside, before);
     const last = inside.at(-1)!.close;
     if (!(base > 0) || !(last > 0) || base === last) continue;
 
@@ -149,9 +200,12 @@ function buildReview(
   if (sessions.size === 0) return null;
 
   const sorted = [...movers].sort((a, b) => b.changePct - a.changePct);
+  const last = [...sessions].sort().at(-1)!;
+  const short = cutShortOf(last, to);
   return {
     from: [...sessions].sort()[0],
-    to: [...sessions].sort().at(-1)!,
+    to: last,
+    ...(short ? { cutShortOf: short } : {}),
     sessions: sessions.size,
     traded,
     turnover,
@@ -387,7 +441,7 @@ async function computeMarketReviews(
   if (!newest) return { day: null, week: null, month: null };
 
   // The live session, where it is newer than anything stored.
-  const liveRows: { companyCode: number; date: string; close: number; turnover: number }[] = [];
+  const liveRows: (Close & { companyCode: number })[] = [];
   let liveDate: string | null = null;
   for (const [companyCode, quote] of live ?? []) {
     const day = quote.at?.slice(0, 10);
@@ -397,6 +451,7 @@ async function computeMarketReviews(
       date: day,
       close: quote.price,
       turnover: quote.turnover ?? 0,
+      previousClose: quote.previousClose,
     });
     if (!liveDate || day > liveDate) liveDate = day;
   }
@@ -417,7 +472,16 @@ async function computeMarketReviews(
       .collection<PricePoint>("prices")
       .find(
         { date: { $gte: window, $lte: to } },
-        { projection: { _id: 0, companyCode: 1, date: 1, close: 1, turnover: 1 } },
+        {
+          projection: {
+            _id: 0,
+            companyCode: 1,
+            date: 1,
+            close: 1,
+            turnover: 1,
+            previousClose: 1,
+          },
+        },
       )
       .sort({ date: 1 })
       .toArray(),
@@ -432,7 +496,12 @@ async function computeMarketReviews(
   // company's series still ends on its newest close.
   for (const row of [...rows, ...liveRows]) {
     const series = byCompany.get(row.companyCode) ?? [];
-    series.push({ date: row.date, close: row.close, turnover: row.turnover });
+    series.push({
+      date: row.date,
+      close: row.close,
+      turnover: row.turnover,
+      previousClose: row.previousClose,
+    });
     byCompany.set(row.companyCode, series);
   }
   const names = new Map(securities.map((s) => [s.companyCode, s]));
@@ -484,4 +553,10 @@ async function computeMarketReviews(
   };
 }
 
-export const __testing = { lastSessionBefore, furtherOn, withLiveIndexLevels, indexMoves };
+export const __testing = {
+  lastSessionBefore,
+  furtherOn,
+  withLiveIndexLevels,
+  indexMoves,
+  buildReview,
+};

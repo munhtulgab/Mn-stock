@@ -79,12 +79,18 @@ const SNAPSHOT_KEY = "tradeReports";
 /** Bump when the stored shape changes so old rows are rebuilt, not served. */
 const SCHEMA_VERSION = 5;
 
+/** Articles held in all: a week of sessions, and the week's own review. */
+const KEEP = 12;
+
 /**
  * How long a page render will wait for articles it has not read before.
  * Past it the page shows the reports it already had — a day-old report beats
  * a page that hangs on the exchange being slow.
  */
 const FETCH_BUDGET_MS = 4_000;
+
+/** The same wait for the feed's own rebuild, which nobody is looking at. */
+const PATIENT_BUDGET_MS = 20_000;
 
 /**
  * How long an article that could not be read is left alone.
@@ -99,6 +105,15 @@ interface ReportSnapshot {
   key: string;
   schemaVersion?: number;
   reports: TradeReports;
+  /**
+   * Every article read lately, newest first, whichever tab it was for.
+   *
+   * The feed's rebuild reads the newest day's report and the page wants the
+   * one its card is about, which from the afternoon until midnight are two
+   * different days. Holding only the last set stored, each would throw out
+   * what the other had read.
+   */
+  kept?: TradeReport[];
   computedAt: Date;
 }
 
@@ -205,16 +220,17 @@ function selectWeekly(items: Headline[]): string[] {
 /** Exposed for the tests, which cover the selection rules rather than the fetch. */
 export const __testing = { selectTop20, dailyDay, PATTERNS };
 
-async function readArticle(id: string): Promise<TradeReport | null> {
+async function readArticle(id: string, budgetMs: number): Promise<TradeReport | null> {
   const failed = failedAt.get(id);
-  if (failed !== undefined && Date.now() - failed < FAILURE_BACKOFF_MS) return null;
+  const waiting = budgetMs === FETCH_BUDGET_MS;
+  if (waiting && failed !== undefined && Date.now() - failed < FAILURE_BACKOFF_MS) return null;
 
   const article = await Promise.race([
     fetchExchangeArticle(id).catch((err) => {
       console.error("trade report fetch failed", id, err);
       return null;
     }),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), FETCH_BUDGET_MS)),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), budgetMs)),
   ]);
 
   // An article with no body is a headline we already had.
@@ -237,12 +253,18 @@ async function readArticle(id: string): Promise<TradeReport | null> {
 export async function getTradeReports(
   db: Db,
   items: MarketNewsItem[],
-  /**
-   * The session the day's summary card covers, so the report beside it is
-   * about the same day. See {@link dailyDay}.
-   */
-  session?: string,
+  options: {
+    /**
+     * The session the day's summary card covers, so the report beside it is
+     * about the same day. See {@link dailyDay}.
+     */
+    session?: string;
+    /** For a run with no page waiting on it; see {@link PATIENT_BUDGET_MS}. */
+    patient?: boolean;
+  } = {},
 ): Promise<TradeReports> {
+  const { session } = options;
+  const budgetMs = options.patient ? PATIENT_BUDGET_MS : FETCH_BUDGET_MS;
   // Which headlines to look through.
   //
   // Not the app's own feed: that holds 80 stories across every source, which
@@ -254,7 +276,7 @@ export async function getTradeReports(
   const headlines: Headline[] = await Promise.race([
     fetchExchangeNews(45),
     new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("exchange listing too slow")), FETCH_BUDGET_MS),
+      setTimeout(() => reject(new Error("exchange listing too slow")), budgetMs),
     ),
   ])
     .then((news) => news.map((n) => ({ title: n.title, date: n.date, url: n.url })))
@@ -270,8 +292,9 @@ export async function getTradeReports(
       ? cached.reports
       : { daily: [], weekly: [] };
 
+  const current = cached?.schemaVersion === SCHEMA_VERSION ? (cached.kept ?? []) : [];
   const held = new Map(
-    [...stored.daily, ...stored.weekly].map((report) => [report.id, report]),
+    [...current, ...stored.daily, ...stored.weekly].map((report) => [report.id, report]),
   );
   let fetched = false;
 
@@ -281,8 +304,11 @@ export async function getTradeReports(
       ids.map(async (id) => {
         const have = held.get(id);
         if (have) return have;
-        const fresh = await readArticle(id);
-        if (fresh) fetched = true;
+        const fresh = await readArticle(id, budgetMs);
+        if (fresh) {
+          fetched = true;
+          held.set(id, fresh);
+        }
         return fresh;
       }),
     );
@@ -310,6 +336,9 @@ export async function getTradeReports(
         $set: {
           key: SNAPSHOT_KEY,
           reports,
+          kept: [...held.values()]
+            .sort((a, b) => b.date.localeCompare(a.date))
+            .slice(0, KEEP),
           computedAt: new Date(),
           schemaVersion: SCHEMA_VERSION,
         },

@@ -134,3 +134,43 @@ test("the look is not taken again for six hours", () => {
 test("an empty snapshot is not something to recover times for", () => {
   assert.equal(worthRechecking(snapshot([])), false);
 });
+
+/* ---------------------------------------------------------------------- */
+
+const { apifyFault } = __testing;
+
+/** Runs `check` with Apify answering the account's limits as given. */
+async function withLimits(
+  status: number,
+  body: unknown,
+  check: (fault: string | null) => void,
+): Promise<void> {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json(body, { status })) as typeof fetch;
+  try {
+    check(await apifyFault("token"));
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test("a key Apify refuses is named as the reason nothing arrives", async () => {
+  await withLimits(401, { error: { type: "user-or-token-not-found" } }, (fault) =>
+    assert.match(fault ?? "", /түлхүүр хүчингүй/),
+  );
+});
+
+test("an allowance that is spent says when it comes back", async () => {
+  const data = {
+    monthlyUsageCycle: { endAt: "2027-01-11T23:59:59.999Z" },
+    limits: { maxMonthlyUsageUsd: 5 },
+    current: { monthlyUsageUsd: 5.02 },
+  };
+  await withLimits(200, { data }, (fault) => assert.match(fault ?? "", /2027-01-11/));
+});
+
+test("an account with room left, or one Apify could not read, is no fault", async () => {
+  const data = { limits: { maxMonthlyUsageUsd: 5 }, current: { monthlyUsageUsd: 1.2 } };
+  await withLimits(200, { data }, (fault) => assert.equal(fault, null));
+  await withLimits(503, {}, (fault) => assert.equal(fault, null));
+});

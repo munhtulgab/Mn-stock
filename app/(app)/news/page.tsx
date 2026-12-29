@@ -86,8 +86,24 @@ function reviewTab(
   review: MarketReview | null,
   reports: TradeReport[],
   options: { hash?: string } = {},
-): ReviewTab | null {
-  if (!review && reports.length === 0) return null;
+): ReviewTab {
+  // A period with nothing to show keeps its chip and says so. It used to
+  // vanish, which told a reader looking for last week that there was no such
+  // thing rather than that its prices had not arrived.
+  if (!review && reports.length === 0) {
+    return {
+      label,
+      hash: options.hash,
+      content: (
+        <section className="rounded-2xl border border-dashed border-app-border p-4 space-y-1">
+          <h2 className="text-sm font-semibold text-app-text">{title}</h2>
+          <p className="text-xs text-app-muted">
+            Энэ хугацааны хаалтын ханш биржээс ирээгүй тул тойм бодогдоогүй байна.
+          </p>
+        </section>
+      ),
+    };
+  }
 
   return {
     label,
@@ -113,6 +129,12 @@ function reviewTab(
             ))}
           />
         )}
+        {!review && (
+          <p className="px-1 text-xs text-app-muted">
+            Энэ хугацааны хаалтын ханш биржээс ирээгүй тул өсөлт, бууралтын тойм
+            бодогдоогүй. Биржийн өөрийн тоймыг харуулж байна.
+          </p>
+        )}
       </div>
     ),
   };
@@ -120,7 +142,7 @@ function reviewTab(
 
 export default async function NewsPage() {
   const db = await getDb();
-  const [user, { items, today, yesterday, stale }] = await Promise.all([
+  const [user, { items, today, yesterday, stale, facebook }] = await Promise.all([
     getCurrentUser(db),
     getMarketNews(db),
   ]);
@@ -139,7 +161,7 @@ export default async function NewsPage() {
   // it closes, so by the evening its newest is today's while the card is
   // still about the session before.
   const reviews = await getMarketReviews(db);
-  const reports = await getTradeReports(db, items, reviews.day?.to);
+  const reports = await getTradeReports(db, items, { session: reviews.day?.to });
   // Placed by its own timestamp among the day's headlines, like every other
   // row: groupByDay sorts each day newest first.
   const feed = reviews.week
@@ -192,7 +214,7 @@ export default async function NewsPage() {
       { hash: WEEKLY_HASH },
     ),
     reviewTab("Сүүлийн сар", "Өнгөрсөн сарын зах зээлийн тойм", reviews.month, []),
-  ].filter((tab): tab is ReviewTab => tab !== null);
+  ];
 
   return (
     <div className="px-4 pt-6 pb-4 space-y-5">
@@ -209,7 +231,22 @@ export default async function NewsPage() {
 
       {/* The reviews lead: what the session, the week and the month did is
           the thing a reader wants before the day's headlines. */}
-      {tabs.length > 0 && <ReviewTabs tabs={tabs} />}
+      <ReviewTabs tabs={tabs} />
+
+      {/* To whoever can do something about it. A reader sees a feed without
+          Facebook in it either way, and cannot renew the key. */}
+      {admin && facebook?.fault && (
+        <div className="rounded-2xl border border-app-border bg-app-card p-4 text-xs text-app-muted space-y-1">
+          <p className="text-sm font-semibold text-app-text">Facebook мэдээ татагдахгүй байна</p>
+          <p>
+            {facebook.fault}
+            {facebook.newest && ` Хамгийн сүүлийн пост ${facebook.newest.slice(0, 10)}-ных.`}
+          </p>
+          <Link href="/admin/settings" className="inline-block text-brand font-semibold">
+            Түлхүүр шинэчлэх
+          </Link>
+        </div>
+      )}
 
       {items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-app-border p-6 text-center text-sm text-app-muted space-y-2">
