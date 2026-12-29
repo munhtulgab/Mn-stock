@@ -16,6 +16,26 @@ interface RawTradingHistory {
   companycode: number;
 }
 
+/** At most one line in ten minutes: a sync reads eighty of these pages. */
+const WARN_EVERY_MS = 10 * 60 * 1000;
+let warnedAt = 0;
+
+/**
+ * Says that a page arrived without its table.
+ *
+ * An empty history is also what a company that has never traded returns, so
+ * nothing downstream can tell the two apart. The stored closes stop on 19
+ * November 2026, a month before the exchange began refusing the page, and
+ * nothing written in between says why.
+ */
+function warnNoTable(companyCode: number, html: string): void {
+  if (Date.now() - warnedAt < WARN_EVERY_MS) return;
+  warnedAt = Date.now();
+  console.warn(
+    `no trading table read from company ${companyCode}'s page (${html.length} characters); others may be the same`,
+  );
+}
+
 /**
  * Scrapes the full daily OHLCV trading history for one security from
  * open.mse.mn's "Арилжааны мэдээлэл" tab, which embeds the entire history
@@ -26,13 +46,17 @@ export async function fetchPriceHistory(
 ): Promise<PricePoint[]> {
   const html = await fetchMseHtml(`/securities/${companyCode}/tab/tradeinfo`);
   const match = html.match(/data-trading-histories='(\[[\s\S]*?\])'/);
-  if (!match) return [];
+  if (!match) {
+    warnNoTable(companyCode, html);
+    return [];
+  }
 
   const decoded = decode(match[1]);
   let rows: RawTradingHistory[];
   try {
     rows = JSON.parse(decoded);
   } catch {
+    warnNoTable(companyCode, html);
     return [];
   }
 

@@ -6,9 +6,19 @@ import {
   type NewsHeadline,
   type NewsSourceResult,
 } from "@/lib/mse/newsSources";
-import { describeFacebook, type FacebookSpend } from "@/lib/mse/facebook";
-import { fetchExchangeNews } from "@/lib/mse/exchangeNews";
-import { todayAndYesterday, ulaanbaatarDaysAgo, ulaanbaatarTime } from "@/lib/day";
+import { facebookState, type FacebookSpend, type FacebookState } from "@/lib/mse/facebook";
+import {
+  fetchExchangeNews,
+  fetchExchangeNewsSince,
+  type ExchangeNewsItem,
+} from "@/lib/mse/exchangeNews";
+import { getTradeReports } from "@/lib/tradeReports";
+import {
+  shiftDays,
+  todayAndYesterday,
+  ulaanbaatarDaysAgo,
+  ulaanbaatarTime,
+} from "@/lib/day";
 import { recordNotifications } from "@/lib/notifications";
 import { sendPushToAll } from "@/lib/push";
 import type { Security, User } from "@/lib/types";
@@ -110,10 +120,18 @@ export interface MarketNews {
    * fetching every configured site, which is far too long to hold a tab.
    */
   stale: boolean;
+  /** Why no Facebook post can arrive, and since when; absent while they can. */
+  facebook?: FacebookState;
 }
 
-/** Enough to scroll for a while; beyond it the page is just weight. */
-const MAX_ITEMS = 80;
+/**
+ * A ceiling, not the length of the feed: that is the thirty-day window's job.
+ *
+ * It was eighty, which a dozen sources fill in eight sessions — so a page
+ * headed "Сүүлийн 30 хоног" stopped at the week before last, and the rest of
+ * the month was fetched, filtered and thrown away on every run.
+ */
+const MAX_ITEMS = 400;
 
 const CACHE_KEY = "market";
 const CACHE_MS = 30 * 60 * 1000;
@@ -131,12 +149,13 @@ interface MarketNewsSnapshot {
    *
    * Kept apart from `items` because the two answer different questions.
    * `items` is the page, and it is capped and windowed: a story falls off it
-   * when eighty newer ones exist, and a story that falls off and later comes
+   * when enough newer ones exist, and a story that falls off and later comes
    * back looks, to anything comparing against `items` alone, like a story
    * nobody has ever seen. This list is the announcer's own memory, and it
    * outlives the page by several times over.
    */
   announced?: string[];
+  facebook?: FacebookState;
 }
 
 function withinWindow(date: string, from: string): boolean {
@@ -275,6 +294,7 @@ export async function getMarketNews(db: Db): Promise<MarketNews> {
   return {
     items: cached?.schemaVersion === SCHEMA_VERSION ? cached.items : [],
     stale: !current,
+    facebook: cached?.facebook,
     ...days,
   };
 }
@@ -296,7 +316,7 @@ export interface RefreshResult {
  * rather than from a page render.
  *
  * Reports what arrived as well as what is held. "80 мэдээ" is the cap on how
- * many the feed keeps, the same number every run once the window is full,
+ * many the feed kept, the same number every run once the window was full,
  * and telling a reader who asked for a refresh that there are eighty stories
  * answers a question they did not ask.
  */
@@ -322,7 +342,7 @@ export async function refreshMarketNews(
   // publishes the daily trading report, listing decisions and dividend
   // notices, which is the core of what a market-news page is for.
   const [exchange, results] = await Promise.all([
-    fetchExchangeNews(30).catch((err) => {
+    exchangeStories(cached?.items ?? [], cutoff).catch((err) => {
       console.error("exchange news fetch failed", err);
       return [];
     }),
@@ -341,7 +361,7 @@ export async function refreshMarketNews(
       : Promise.resolve([]),
   ]);
 
-  await reportSources(db, results, settings.apifyToken);
+  const facebook = await reportSources(db, results, settings.apifyToken);
 
   const exchangeItems = exchange
     // Exchange notices skip the relevance test — everything the exchange
@@ -388,6 +408,7 @@ export async function refreshMarketNews(
       $set: {
         key: CACHE_KEY,
         items: stamped,
+        ...(facebook ? { facebook } : {}),
         computedAt: new Date(),
         schemaVersion: SCHEMA_VERSION,
         // Everything this run considered, announced or not — see
@@ -400,7 +421,43 @@ export async function refreshMarketNews(
     },
     { upsert: true },
   );
+
+  // The bodies of the exchange's reports, read here so the page finds them
+  // stored. It allows itself four seconds for one it has not seen; this run
+  // has no reader waiting on it.
+  await getTradeReports(db, stamped, { patient: true }).catch((err) =>
+    console.error("trade reports could not be read ahead", err),
+  );
   return { total: items.length, added: unseen.length };
+}
+
+/** How far short of the window the exchange's stories may start. */
+const REACH_SLACK_DAYS = 4;
+
+/**
+ * The exchange's stories: the latest few, or the whole window when what is
+ * held does not reach back to the start of it.
+ *
+ * The rest of a month is a dozen pages of the newsroom, which is worth
+ * walking once and not on every run.
+ */
+async function exchangeStories(
+  held: MarketNewsItem[],
+  cutoff: string,
+): Promise<ExchangeNewsItem[]> {
+  const reaches = held.some(
+    (item) =>
+      item.source === EXCHANGE_SOURCE &&
+      item.date.slice(0, 10) <= shiftDays(cutoff, REACH_SLACK_DAYS),
+  );
+  if (!reaches) {
+    try {
+      return await fetchExchangeNewsSince(cutoff);
+    } catch (err) {
+      console.error("the exchange's older stories could not be read", err);
+    }
+  }
+  return fetchExchangeNews(30);
 }
 
 /**
@@ -435,18 +492,26 @@ async function reportSources(
   db: Db,
   results: NewsSourceResult[],
   apifyToken: string | undefined,
-): Promise<void> {
+): Promise<FacebookState | null> {
   for (const result of results) {
     if (result.status !== "ok") {
       console.warn(`news source ${result.url}: ${result.status} — ${result.reason ?? "no reason given"}`);
     }
   }
   const pages = results.map((r) => r.url).filter((url) => /(^|\.)facebook\.com$/.test(hostname(url)));
-  if (pages.length === 0) return;
+  if (pages.length === 0 || !apifyToken) return null;
   try {
-    for (const line of await describeFacebook(db, pages, apifyToken)) console.log(line);
+    const state = await facebookState(db, pages, apifyToken);
+    if (state.fault) {
+      console.warn(
+        `facebook: ${state.fault} ${pages.length} pages, newest post ${state.newest ?? "none"}, ` +
+          `last stored ${state.lastStored?.toISOString() ?? "never"}`,
+      );
+    }
+    return state;
   } catch (err) {
     console.error("facebook state could not be read", err);
+    return null;
   }
 }
 
@@ -485,10 +550,18 @@ function stampArrivals(
     (previous?.items ?? []).map((item) => [storyKey(item), item.addedAt]),
   );
   const now = new Date().toISOString();
-  return items.map((item) => ({
-    ...item,
-    addedAt: known.get(storyKey(item)) ?? now,
-  }));
+  const oldest = (previous?.items ?? []).reduce(
+    (day, item) => (day && day <= item.date.slice(0, 10) ? day : item.date.slice(0, 10)),
+    "",
+  );
+  return items.map((item) => {
+    const key = storyKey(item);
+    if (known.has(key)) return { ...item, addedAt: known.get(key) };
+    // Older than everything held: the feed reaching further back, not a story
+    // turning up. It carries no arrival, so nobody is told it is new.
+    if (item.date.slice(0, 10) < oldest) return { ...item, addedAt: undefined };
+    return { ...item, addedAt: now };
+  });
 }
 
 /**
@@ -537,10 +610,9 @@ function recentEnoughToAnnounce(
  *
  * Several times the page's own cap, which is the point: the memory has to
  * outlast the churn of stories moving off the page and back onto it. At a
- * hundred-odd bytes a key this is a few tens of kilobytes beside a feed
- * document that already carries eighty full headlines.
+ * hundred-odd bytes a key this is a couple of hundred kilobytes.
  */
-const ANNOUNCED_MEMORY = 600;
+const ANNOUNCED_MEMORY = 2_000;
 
 /** Headlines to name in one push before it becomes a list nobody reads. */
 const ANNOUNCE_LIMIT = 5;
@@ -633,4 +705,5 @@ export const __testing = {
   ANNOUNCE_MAX_AGE_DAYS,
   ANNOUNCED_MEMORY,
   announce,
+  stampArrivals,
 };

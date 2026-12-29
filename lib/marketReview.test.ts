@@ -109,3 +109,42 @@ test("a build that found no session keeps the card already shown", () => {
   assert.equal(settled(furtherOn(day("2026-09-11"), null)).to, "2026-09-11");
   assert.equal(furtherOn(null, null), null);
 });
+
+/* ---------------------------------------------------------------------- */
+
+const { buildReview } = __testing;
+
+function close(date: string, price: number, previousClose?: number) {
+  return { date, close: price, turnover: 1_000, previousClose };
+}
+
+test("a session's move is measured from the close the exchange states with it", () => {
+  // Five weeks of sessions are missing between the two rows. Measured from
+  // the last close held the day reads +31%; the session itself fell.
+  const rows = held([close("2026-11-19", 620), close("2026-12-28", 815, 818)]);
+  const review = buildReview(rows, new Map(), "2026-12-28", "2026-12-28", []);
+  assert.ok(review);
+  assert.equal(review.gainers.length, 0);
+  assert.equal(review.losers[0].from, 818);
+  assert.ok(Math.abs(review.losers[0].changePct - -0.3667) < 0.001);
+});
+
+test("the stored close stands in where the exchange states none", () => {
+  const rows = held([close("2026-12-25", 100), close("2026-12-28", 110, 0)]);
+  const review = buildReview(rows, new Map(), "2026-12-28", "2026-12-28", []);
+  assert.equal(review?.gainers[0].from, 100);
+});
+
+test("a month whose closes stop on the 19th says which day it falls short of", () => {
+  const rows = held([close("2026-11-02", 100, 99), close("2026-11-19", 105, 104)]);
+  const review = buildReview(rows, new Map(), "2026-11-01", "2026-11-30", []);
+  assert.equal(review?.to, "2026-11-19");
+  assert.equal(review?.cutShortOf, "2026-11-30");
+});
+
+test("a holiday at the end of a period is not a period cut short", () => {
+  // Wednesday to Friday off, which is as long as the exchange closes for.
+  const rows = held([close("2026-12-21", 100, 99), close("2026-12-22", 105, 100)]);
+  const review = buildReview(rows, new Map(), "2026-12-21", "2026-12-27", []);
+  assert.equal(review?.cutShortOf, undefined);
+});

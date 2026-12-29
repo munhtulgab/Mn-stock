@@ -56,6 +56,13 @@ export default function MarketReviewCard({
         <Movers title="Хамгийн их өссөн" movers={review.gainers} />
         <Movers title="Хамгийн их буурсан" movers={review.losers} />
       </div>
+
+      {review.cutShortOf && (
+        <p className="text-[11px] text-app-muted">
+          {review.to}-ний өдрөөс хойших хаалтын ханш биржээс ирээгүй тул{" "}
+          {review.cutShortOf} хүртэлх өдрүүд энд ороогүй.
+        </p>
+      )}
     </section>
   );
 }

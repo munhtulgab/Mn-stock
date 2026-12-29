@@ -146,3 +146,22 @@ test("a row with no stated hour is placed by its arrival read locally", () => {
     [facebook.url, exchange.url],
   );
 });
+
+/* ---------------------------------------------------------------------- */
+
+const { stampArrivals } = __testing;
+
+test("a feed that reaches further back does not call the archive new", () => {
+  const stored = item({ date: "2026-12-17", addedAt: "2026-12-17T03:00:00.000Z" });
+  const older = item({ url: "https://example.mn/news/2", date: "2026-12-01" });
+  const newer = item({ url: "https://example.mn/news/3", date: "2026-12-28" });
+
+  const [a, b, c] = stampArrivals(snapshot([stored]), [newer, stored, older]);
+  assert.ok(a.addedAt);
+  assert.equal(b.addedAt, "2026-12-17T03:00:00.000Z");
+  assert.equal(c.addedAt, undefined);
+
+  // And it stays that way on the next run, when it is one of those held.
+  const [again] = stampArrivals(snapshot([a, b, c]), [older]);
+  assert.equal(again.addedAt, undefined);
+});

@@ -1088,54 +1088,67 @@ interface ApifyLimits {
   current?: { monthlyUsageUsd?: number };
 }
 
+/** Where the Facebook pages stand, for the log and for whoever runs the app. */
+export interface FacebookState {
+  /** Why nothing new can arrive, in the operator's language; null while it can. */
+  fault: string | null;
+  /** The newest post held for any page. */
+  newest: string | null;
+  /** When a run last brought posts in. */
+  lastStored: Date | null;
+}
+
+/** What Apify says of the account: null while it can still run a scrape. Free. */
+async function apifyFault(token: string): Promise<string | null> {
+  const res = await fetch(
+    `https://api.apify.com/v2/users/me/limits?token=${encodeURIComponent(token)}`,
+    { signal: AbortSignal.timeout(TIMEOUT_MS) },
+  );
+  if (res.status === 401 || res.status === 403) {
+    return "Apify түлхүүр хүчингүй болсон байна.";
+  }
+  // Anything else unreadable is Apify having a bad moment, not a fault here.
+  if (!res.ok) return null;
+  const { data } = (await res.json()) as { data?: ApifyLimits };
+  const used = data?.current?.monthlyUsageUsd;
+  const allowed = data?.limits?.maxMonthlyUsageUsd;
+  if (used !== undefined && allowed !== undefined && allowed > 0 && used >= allowed) {
+    const until = data?.monthlyUsageCycle?.endAt;
+    return `Apify-н сарын эрх дууссан байна${until ? ` — ${until.slice(0, 10)}-нд шинэчлэгдэнэ` : ""}.`;
+  }
+  return null;
+}
+
 /**
- * Where Facebook stands, in lines for the log: what Apify says of the
- * account, then what is held for each page and how its last run went.
+ * Whether Facebook can still arrive, and when it last did.
  *
  * Every way this source can fail ends the same way for a reader — no
- * Facebook in the feed — and none of them left a trace outside the settings
- * page: a refused run is handed back with its claim, and stored posts that
- * have aged out of the window are still "ok". Asking Apify for its limits is
- * free and starts nothing. The token is never part of a line.
+ * Facebook in the feed — and none of them left a trace: the token was
+ * refused from the middle of November 2026, the stored posts went on being
+ * served until they aged out of the thirty-day window, and a month later the
+ * pages were simply gone. Asking Apify for its limits is free and starts
+ * nothing.
  */
-export async function describeFacebook(
+export async function facebookState(
   db: Db,
   pageUrls: string[],
-  token: string | undefined,
-): Promise<string[]> {
-  const lines: string[] = [];
-  if (!token) {
-    lines.push("apify: no token set");
-  } else {
-    try {
-      const res = await fetch(
-        `https://api.apify.com/v2/users/me/limits?token=${encodeURIComponent(token)}`,
-        { signal: AbortSignal.timeout(TIMEOUT_MS) },
-      );
-      const data = res.ok ? ((await res.json()) as { data?: ApifyLimits }).data : undefined;
-      lines.push(
-        data
-          ? `apify: $${data.current?.monthlyUsageUsd?.toFixed(2) ?? "?"} used of ` +
-              `$${data.limits?.maxMonthlyUsageUsd ?? "?"}, cycle ends ${data.monthlyUsageCycle?.endAt ?? "?"}`
-          : `apify: the account answered ${res.status}`,
-      );
-    } catch (err) {
-      lines.push(`apify: the account could not be read (${(err as Error).name})`);
-    }
-  }
-
-  for (const pageUrl of pageUrls) {
-    const [held, run] = await Promise.all([
-      readCache(db, `apify:${pageUrl}`),
-      db.collection<RunClaim>("apifyRuns").findOne({ pageUrl }, { sort: { at: -1 } }),
-    ]);
-    lines.push(
-      `facebook ${pageSlug(pageUrl) ?? pageUrl}: ${held?.posts.length ?? 0} posts held, ` +
-        `newest ${held?.posts[0]?.date ?? "none"}, stored ${held?.fetchedAt.toISOString() ?? "never"}; ` +
-        `last run ${run ? `${run.day} ${run.settledAt ? "settled" : run.runId ? "open" : "not started"}${run.error ? ` — ${run.error}` : ""}` : "none"}`,
-    );
-  }
-  return lines;
+  apifyToken: string,
+): Promise<FacebookState> {
+  const [fault, held] = await Promise.all([
+    apifyFault(apifyToken).catch(() => null),
+    db
+      .collection<FacebookCache>("facebookSnapshots")
+      .find({ key: { $in: pageUrls.map((url) => `apify:${url}`) } })
+      .toArray(),
+  ]);
+  const newest = held
+    .flatMap((page) => page.posts.map((post) => post.date ?? ""))
+    .reduce((a, b) => (b > a ? b : a), "");
+  const lastStored = held.reduce<Date | null>(
+    (latest, page) => (!latest || page.fetchedAt > latest ? page.fetchedAt : latest),
+    null,
+  );
+  return { fault, newest: newest || null, lastStored };
 }
 
 /**
@@ -1188,4 +1201,5 @@ export async function fetchWithToken(
 }
 
 export const __testing = {
+  apifyFault,
   claimApifyRun, advanceRun, fetchWithApify, parseMbasicPosts, toPosts, byNewest, worthRechecking };
