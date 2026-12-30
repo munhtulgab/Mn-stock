@@ -29,7 +29,8 @@ import FundamentalPanel from "@/components/FundamentalPanel";
 import RiskPanel from "@/components/RiskPanel";
 import GoldFundamentals from "@/components/GoldFundamentals";
 import ReturnDistribution from "@/components/ReturnDistribution";
-import YearPanel from "@/components/YearPanel";
+import YearPanel, { MarketCapPanel } from "@/components/YearPanel";
+import { getCompanySheet, laterClose } from "@/lib/companySheet";
 import DividendNotices from "@/components/DividendNotices";
 import type { Financials } from "@/lib/types";
 import DividendHistory from "@/components/DividendHistory";
@@ -122,7 +123,14 @@ export default async function StockDetailPage({
       security.companyCode,
       priceHistory.at(-1)?.close ?? null,
     ).catch(() => null));
-  const currentPrice = live?.price ?? priceHistory.at(-1)?.close ?? null;
+  // And last, for a company that has traded since the stored history ends but
+  // not today: the sheet of the whole market's last prices.
+  const later =
+    live?.price != null
+      ? null
+      : laterClose(await getCompanySheet(db), security.symbol, priceHistory.at(-1) ?? null);
+  const currentPrice =
+    live?.price ?? later?.price ?? priceHistory.at(-1)?.close ?? null;
   const today = ulaanbaatarDay(new Date());
 
   // Resolved during render, not after: leaving it to the client meant the
@@ -234,12 +242,20 @@ export default async function StockDetailPage({
                     isLive: marketOpen === true,
                     marketOpen,
                   }
-                : {
-                    price: last?.close ?? null,
-                    changePct,
-                    date: last?.date ?? null,
-                    isLive: false,
-                  }
+                : later
+                  ? {
+                      price: later.price,
+                      changePct: later.changePct,
+                      date: later.date ?? last?.date ?? null,
+                      undated: later.date === null,
+                      isLive: false,
+                    }
+                  : {
+                      price: last?.close ?? null,
+                      changePct,
+                      date: last?.date ?? null,
+                      isLive: false,
+                    }
             }
           />
           <WatchlistButton symbol={security.symbol} initialActive={inWatchlist} />
@@ -506,11 +522,15 @@ export default async function StockDetailPage({
               source and a built-up one would compile to nothing. */}
           <div
             className={`md:order-7 md:col-span-3 space-y-4 md:space-y-0 md:grid md:gap-4 ${
-              analysis.profile ? "md:grid-cols-2" : "md:grid-cols-1"
+              analysis.profile || analysis.marketCap !== null
+                ? "md:grid-cols-2"
+                : "md:grid-cols-1"
             }`}
           >
-            {analysis.profile && (
+            {analysis.profile ? (
               <YearPanel profile={analysis.profile} price={currentPrice} />
+            ) : (
+              analysis.marketCap !== null && <MarketCapPanel value={analysis.marketCap} />
             )}
             <RiskPanel
               risk={analysis.goldBasis?.risk ?? analysis.risk}

@@ -167,9 +167,10 @@ export default function DashboardTable({ rows }: { rows: DashboardRow[] }) {
               </div>
               {/* A listing that hasn't traded for months still has a price;
                   without its date it reads as today's. */}
-              {row.lastDate && row.lastDate !== session && (
+              {row.lastDate && (row.undated || row.lastDate !== session) && (
                 <div className="text-[10px] text-app-muted leading-none mt-0.5">
                   {row.lastDate}
+                  {row.undated && "-с хойш"}
                 </div>
               )}
             </div>
