@@ -230,8 +230,8 @@ async function currentPricesFor(
 
 /**
  * The last of the three: a company that has traded since the stored history
- * ends, and not today. Its price is known and its day is not, so it is worth
- * the new price and has gained nothing today.
+ * ends. It is worth the new price, and has gained today only where the sheet
+ * puts that price to its own day.
  */
 async function withLaterCloses(
   db: Db,
@@ -249,7 +249,7 @@ async function withLaterCloses(
     if (!later) continue;
     prices.set(companyCode, {
       price: later.price,
-      previousClose: later.date !== null ? later.previousClose : later.price,
+      previousClose: later.date === sheet?.day ? later.previousClose : later.price,
       date: later.date,
     });
   }

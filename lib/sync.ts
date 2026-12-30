@@ -2,6 +2,7 @@ import type { Db } from "mongodb";
 import { fetchSecuritiesList } from "@/lib/mse/securities";
 import { fetchPriceHistory } from "@/lib/mse/prices";
 import { fetchLatestFinancials } from "@/lib/mse/financials";
+import { newestCloses, refreshCompanySheet, type SheetRow } from "@/lib/companySheet";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { syncTdb, tdbIsStale } from "@/lib/tdb/store";
 import {
@@ -374,6 +375,68 @@ async function storeLiveSessions(
   return missing.length;
 }
 
+/** A close with nothing else stated about its session. */
+function closeOnly(companyCode: number, date: string, row: SheetRow): PricePoint {
+  const open = row.previousClose ?? row.close;
+  return {
+    companyCode,
+    date,
+    open,
+    close: row.close,
+    high: Math.max(open, row.close),
+    low: Math.min(open, row.close),
+    vwap: row.close,
+    volume: 0,
+    turnover: 0,
+    trades: 0,
+    previousClose: row.previousClose ?? 0,
+    provisional: true,
+  };
+}
+
+/**
+ * Stores the newest finished session's closes from marketinfo's company list,
+ * for whoever has no row of that day yet.
+ *
+ * The live feed leaves the funds out, so since the exchange's own pages began
+ * refusing this app nothing at all was being kept for them. The list has two
+ * of the four. It also has everybody else, which is a second chance at a
+ * session the feed was down for.
+ *
+ * Only ever an insert: a row from the feed or the table has the volume and the
+ * range that this one lacks.
+ */
+async function storeListedCloses(
+  db: Db,
+  active: { companyCode: number; symbol: string }[],
+  now = new Date(),
+): Promise<number> {
+  const sheet = await refreshCompanySheet(db);
+  if (!sheet) return 0;
+  const today = ulaanbaatarDay(now);
+  const until = ulaanbaatarTime(now) >= SESSION_CLOSE ? today : shiftDays(today, -1);
+  const session = newestCloses(sheet, until);
+  if (!session) return 0;
+
+  const codes = new Map(active.map((company) => [company.symbol, company.companyCode]));
+  const points = session.rows.flatMap((row) => {
+    const companyCode = codes.get(row.symbol);
+    return companyCode === undefined ? [] : [closeOnly(companyCode, session.date, row)];
+  });
+  if (points.length === 0) return 0;
+  const result = await db.collection<PricePoint>("prices").bulkWrite(
+    points.map((point) => ({
+      updateOne: {
+        filter: { companyCode: point.companyCode, date: point.date },
+        update: { $setOnInsert: point },
+        upsert: true,
+      },
+    })),
+    { ordered: false },
+  );
+  return result.upsertedCount;
+}
+
 /** How far back the coverage line looks: this month, last month and the one before. */
 const COVERAGE_DAYS = 75;
 
@@ -693,6 +756,12 @@ export async function runSyncBatch(
   } catch (err) {
     console.error("storing the live feed's session failed", err);
   }
+  try {
+    const listed = await storeListedCloses(db, active);
+    if (listed > 0) console.log(`runSyncBatch: ${listed} closes taken from the company list`);
+  } catch (err) {
+    console.error("storing the company list's closes failed", err);
+  }
 
   await reportCoverage(db).catch((err) => console.error("price coverage unavailable", err));
 
@@ -864,6 +933,7 @@ export async function runSyncBatch(
 }
 
 export const __testing = {
+  closeOnly,
   headingSessionDay,
   liveSessionPoint,
   stillPending,

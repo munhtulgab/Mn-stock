@@ -1,5 +1,5 @@
 import type { Db } from "mongodb";
-import { getIndexSeries, type IndexSeries } from "@/lib/indexHistory";
+import { fillIndexHistory, getIndexSeries, type IndexSeries } from "@/lib/indexHistory";
 import { fetchLiveIndices, type LiveIndex } from "@/lib/marketinfo/indices";
 import { INDEX_KEYS, type IndexKey } from "@/lib/mse/indices";
 import {
@@ -65,6 +65,11 @@ export interface MarketReview {
    * it. The figures are then for part of the period and the card says so.
    */
   cutShortOf?: string;
+  /**
+   * Set where no company's close is held for any of it. The indices are then
+   * all there is to say, and the counts and the movers are left empty.
+   */
+  indicesOnly?: boolean;
 }
 
 /**
@@ -103,7 +108,7 @@ const TOP = 3;
 const SNAPSHOT_KEY = "marketReviews";
 const CACHE_MS = 30 * 60 * 1000;
 /** Bump when the stored shape changes so old rows are rebuilt, not served. */
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 interface ReviewSnapshot {
   key: string;
@@ -215,6 +220,40 @@ function buildReview(
       .slice(-TOP)
       .reverse(),
     indices,
+  };
+}
+
+/**
+ * A period known only by its indices: what the market did, without who did it.
+ *
+ * The indices' own history was got back for the weeks the exchange's pages
+ * refused this app, and the companies' closes were not.
+ */
+function indexReview(
+  series: IndexSeries,
+  from: string,
+  to: string,
+  indices: ReviewIndex[],
+): MarketReview | null {
+  if (indices.length === 0) return null;
+  const sessions = [
+    ...new Set(
+      INDEX_KEYS.flatMap(({ key }) => series[key] ?? [])
+        .map((point) => point.date)
+        .filter((date) => date >= from && date <= to),
+    ),
+  ].sort();
+  if (sessions.length === 0) return null;
+  return {
+    from: sessions[0],
+    to: sessions.at(-1)!,
+    sessions: sessions.length,
+    traded: 0,
+    turnover: 0,
+    gainers: [],
+    losers: [],
+    indices,
+    indicesOnly: true,
   };
 }
 
@@ -371,7 +410,9 @@ export async function getMarketReviews(
     // caught up with them, and holding those would keep a window from being
     // corrected rather than keep it from regressing.
     const reviews = { ...built, day: furtherOn(cached?.reviews?.day, built.day) };
-    const without = (["day", "week", "month"] as const).filter((period) => !reviews[period]);
+    const without = (["day", "week", "month"] as const).filter(
+      (period) => !reviews[period] || reviews[period].indicesOnly,
+    );
     if (without.length > 0) {
       console.warn(`market review: no sessions held for the ${without.join(" or the ")}`);
     }
@@ -506,6 +547,7 @@ async function computeMarketReviews(
   }
   const names = new Map(securities.map((s) => [s.companyCode, s]));
 
+  await fillIndexHistory(db).catch((err) => console.error("index history not filled", err));
   // One read of the index histories for all three windows: asking again is
   // another chance for an index to drop out, and the cards then disagree
   // about which indices exist.
@@ -524,6 +566,9 @@ async function computeMarketReviews(
   // trading day is today's. See {@link lastSessionBefore}.
   const daySession = lastSessionBefore(byCompany, ulaanbaatarDay(new Date()));
 
+  const weekIndices = indexMoves(series, weekFrom, weekTo);
+  const monthIndices = indexMoves(series, month.from, month.to);
+
   return {
     // The session on its own: measured from the close before it, which is
     // what makes it the day's change rather than the day's level.
@@ -536,20 +581,12 @@ async function computeMarketReviews(
           indexMoves(series, daySession, daySession),
         )
       : null,
-    week: buildReview(
-      byCompany,
-      names,
-      weekFrom,
-      weekTo,
-      indexMoves(series, weekFrom, weekTo),
-    ),
-    month: buildReview(
-      byCompany,
-      names,
-      month.from,
-      month.to,
-      indexMoves(series, month.from, month.to),
-    ),
+    week:
+      buildReview(byCompany, names, weekFrom, weekTo, weekIndices) ??
+      indexReview(series, weekFrom, weekTo, weekIndices),
+    month:
+      buildReview(byCompany, names, month.from, month.to, monthIndices) ??
+      indexReview(series, month.from, month.to, monthIndices),
   };
 }
 
@@ -559,4 +596,5 @@ export const __testing = {
   withLiveIndexLevels,
   indexMoves,
   buildReview,
+  indexReview,
 };

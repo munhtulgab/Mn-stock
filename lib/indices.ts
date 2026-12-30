@@ -1,5 +1,5 @@
 import type { Db } from "mongodb";
-import { getIndexSeries, recordIndexLevels } from "@/lib/indexHistory";
+import { fillIndexHistory, getIndexSeries, recordIndexLevels } from "@/lib/indexHistory";
 import { INDEX_KEYS, type IndexKey, type IndexPoint } from "@/lib/mse/indices";
 import { fetchLiveIndices, type LiveIndex } from "@/lib/marketinfo/indices";
 import { shiftDays } from "@/lib/day";
@@ -43,9 +43,10 @@ interface IndexSnapshot {
 /**
  * One card, brought up to the level the feed states.
  *
- * The line carries on from the stored one where that is recent. Otherwise it
- * is drawn from the app's own history, and where that is too young to draw,
- * from the previous close the feed states alongside the level.
+ * The line is the app's own history where one was read and it is the longer.
+ * Otherwise it carries on from the stored one, where that is recent, and
+ * failing both starts from the previous close the feed states alongside the
+ * level.
  */
 function brought(
   label: string,
@@ -54,13 +55,16 @@ function brought(
   history: IndexPoint[],
 ): MarketIndexView {
   const date = live.date ?? stored?.date ?? "";
-  const joins = stored !== undefined && stored.date >= shiftDays(date, -MAX_GAP_DAYS);
+  const recent = shiftDays(date, -MAX_GAP_DAYS);
+  const held = history.filter((point) => point.date < date);
+  const whole = (held.at(-1)?.date ?? "") >= recent && held.length >= (stored?.sparkline.length ?? 0);
+  const joins = !whole && stored !== undefined && stored.date >= recent;
 
   let line: number[];
   if (joins) {
     line = date > stored.date ? [...stored.sparkline, live.value] : [...stored.sparkline.slice(0, -1), live.value];
   } else {
-    const before = history.filter((point) => point.date < date).map((point) => point.value);
+    const before = held.map((point) => point.value);
     if (before.length === 0 && live.previousClose !== null) before.push(live.previousClose);
     line = [...before, live.value];
   }
@@ -133,6 +137,7 @@ export async function refreshMarketIndices(db: Db): Promise<number> {
   // as a new one.
   if (live.size === 0) throw new Error("no index levels from the live feed");
   await recordIndexLevels(db, live);
+  await fillIndexHistory(db).catch((err) => console.error("index history not filled", err));
 
   const snapshots = db.collection<IndexSnapshot>("marketSnapshots");
   const [cached, history] = await Promise.all([
