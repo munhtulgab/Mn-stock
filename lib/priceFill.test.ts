@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHistory, type ListedSession } from "./bbe/history";
 import { eitherAccount, yearsFrom, type Dividend } from "./dividends";
-import { agrees, dueNow, missingSessions } from "./priceFill";
+import { agrees, dueNow, missingSessions, unreadOf } from "./priceFill";
 
 /** Cut from stock.bbe.mn/Home/Stock/APU as it was served on 30 December 2026. */
 const row = (cells: string[]) =>
@@ -94,6 +94,13 @@ test("a page is asked for where something is missing", () => {
     dueNow(active, readOn, latest, traded, today).map((c) => c.symbol),
     ["FTI", "BDL", "MFC", "OLD"],
   );
+});
+
+test("a page that failed is left until tomorrow", () => {
+  const active = [{ companyCode: 1 }, { companyCode: 2 }, { companyCode: 3 }];
+  const state = { readOn: { 1: "2026-12-30" }, failedOn: { 2: "2026-12-30" } };
+  assert.deepEqual(unreadOf(active, state, "2026-12-30").map((c) => c.companyCode), [3]);
+  assert.deepEqual(unreadOf(active, state, "2026-12-31").map((c) => c.companyCode), [2, 3]);
 });
 
 test("a payout belongs to the year whose profit it was", () => {

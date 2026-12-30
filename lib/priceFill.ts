@@ -44,6 +44,12 @@ interface FillState {
   version: number;
   /** The day each company was last read, by company code. */
   readOn: Record<string, string>;
+  /**
+   * The day each company's page last failed. The site answers 500 for a few
+   * companies whenever it is asked, and asking every two minutes would not
+   * change that: once a day is often enough.
+   */
+  failedOn?: Record<string, string>;
   claimedUntil: Date;
 }
 
@@ -108,6 +114,18 @@ export function missingSessions(
       },
     ];
   });
+}
+
+/** Companies never read, less any whose page has already failed today. */
+export function unreadOf<T extends { companyCode: number }>(
+  active: T[],
+  state: Partial<Pick<FillState, "readOn" | "failedOn">>,
+  today: string,
+): T[] {
+  return active.filter(
+    ({ companyCode }) =>
+      state.readOn?.[companyCode] === undefined && state.failedOn?.[companyCode] !== today,
+  );
 }
 
 /** Whose page has something to add, most wanted first. */
@@ -257,21 +275,23 @@ export async function fillPriceHistory(
     .toArray();
   if (firstOnly) {
     const state = await db.collection<FillState>("marketSnapshots").findOne({ key: STATE_KEY });
-    const known = state?.version === VERSION ? state.readOn : {};
-    if (active.every((company) => known[company.companyCode] !== undefined)) return none;
+    if (state?.version === VERSION && unreadOf(active, state, today).length === 0) return none;
   }
 
   const state = await claim(db);
   if (!state) return none;
   const readOn = { ...state.readOn };
-  const unread = active.filter((company) => readOn[company.companyCode] === undefined);
+  const failedOn = { ...state.failedOn };
+  const unread = unreadOf(active, state, today);
   let due: Listed[] = unread;
   if (!firstOnly) {
     const [sheet, latest] = await Promise.all([getCompanySheet(db), latestHeld(db)]);
     const tradedOn = new Map(
       [...(sheet?.rows.values() ?? [])].map((row) => [row.symbol, row.date ?? null]),
     );
-    due = [...new Set([...dueNow(active, readOn, latest, tradedOn, today), ...unread])];
+    due = [...new Set([...dueNow(active, readOn, latest, tradedOn, today), ...unread])].filter(
+      (company) => failedOn[company.companyCode] !== today,
+    );
   }
 
   const first = new Set(unread.map((company) => company.companyCode));
@@ -288,6 +308,7 @@ export async function fillPriceHistory(
             const history = await fetchListedHistory(company.symbol);
             const written = history ? await store(db, company, history, now) : 0;
             readOn[company.companyCode] = today;
+            delete failedOn[company.companyCode];
             failures = 0;
             result.read++;
             result.written += written;
@@ -296,6 +317,7 @@ export async function fillPriceHistory(
             }
           } catch (err) {
             failures++;
+            failedOn[company.companyCode] = today;
             console.error(`price fill failed for ${company.symbol}`, err);
           }
         }
@@ -304,11 +326,11 @@ export async function fillPriceHistory(
   } finally {
     await db.collection<FillState>("marketSnapshots").updateOne(
       { key: STATE_KEY },
-      { $set: { version: VERSION, readOn, claimedUntil: new Date(0) } },
+      { $set: { version: VERSION, readOn, failedOn, claimedUntil: new Date(0) } },
     );
   }
 
-  result.remaining = active.filter((company) => readOn[company.companyCode] === undefined).length;
+  result.remaining = unreadOf(active, { readOn, failedOn }, today).length;
   if (result.written > 0) {
     // The reviews are kept for half an hour, and this is what they are made of.
     await db
