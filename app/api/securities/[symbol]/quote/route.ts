@@ -171,8 +171,8 @@ export async function GET(
     });
   }
 
-  // Traded since the stored history ends, on a day nothing here states. The
-  // page asks the same question before it renders.
+  // Traded since the stored history ends. The page asks the same question
+  // before it renders.
   const later = laterClose(await getCompanySheet(db), security.symbol, last);
   if (later) {
     return NextResponse.json({

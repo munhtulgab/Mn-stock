@@ -46,11 +46,18 @@ export default function MarketReviewCard({
         </div>
       )}
 
-      <dl className="grid grid-cols-3 gap-2 text-xs">
-        <Fact label="Арилжааны өдөр" value={String(review.sessions)} />
-        <Fact label="Арилжаалагдсан" value={String(review.traded)} />
-        <Fact label="Нийт гүйлгээ, ₮" value={<Turnover value={review.turnover} />} />
-      </dl>
+      {review.indicesOnly ? (
+        <p className="text-[11px] text-app-muted">
+          Энэ хугацааны {review.sessions} өдрийн компаниудын хаалтын ханш биржээс ирээгүй
+          тул өсөлт, бууралт, гүйлгээг оруулаагүй.
+        </p>
+      ) : (
+        <dl className="grid grid-cols-3 gap-2 text-xs">
+          <Fact label="Арилжааны өдөр" value={String(review.sessions)} />
+          <Fact label="Арилжаалагдсан" value={String(review.traded)} />
+          <Fact label="Нийт гүйлгээ, ₮" value={<Turnover value={review.turnover} />} />
+        </dl>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Movers title="Хамгийн их өссөн" movers={review.gainers} />
@@ -61,6 +68,7 @@ export default function MarketReviewCard({
         <p className="text-[11px] text-app-muted">
           {review.to}-ний өдрөөс хойших хаалтын ханш биржээс ирээгүй тул{" "}
           {review.cutShortOf} хүртэлх өдрүүд энд ороогүй.
+          {review.indices.length > 0 && " Индексийн өөрчлөлт бүтэн хугацаагаар."}
         </p>
       )}
     </section>
