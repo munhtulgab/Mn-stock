@@ -481,6 +481,58 @@ async function declarationsIn(
 
 export const __testing = { merged, readingFrom };
 
+const LISTED_KEY = "dividendsListed";
+
+interface ListedSnapshot {
+  key: string;
+  byCompany: Record<string, Dividend[]>;
+}
+
+/**
+ * Dated payouts, added up by the year whose profit they were.
+ *
+ * The date is the decision's, and the half of the year it falls in says which
+ * profit — the same rule the notices that name no year are read by.
+ */
+export function yearsFrom(payouts: { date: string; amount: number }[], url: string): Dividend[] {
+  const rows = payouts.map(({ date, amount }) => ({
+    companyCode: 0,
+    row: { year: profitYear("", date), amount, payments: 1, yieldPct: null, url, date },
+  }));
+  return merged({}, rows)["0"] ?? [];
+}
+
+/** Keeps one company's payouts as stock.bbe.mn lists them. */
+export async function storeListedDividends(
+  db: Db,
+  companyCode: number,
+  payouts: { date: string; amount: number }[],
+  url: string,
+): Promise<void> {
+  if (payouts.length === 0) return;
+  await db.collection<ListedSnapshot>("marketSnapshots").updateOne(
+    { key: LISTED_KEY },
+    { $set: { key: LISTED_KEY, [`byCompany.${companyCode}`]: yearsFrom(payouts, url) } },
+    { upsert: true },
+  );
+}
+
+/**
+ * The exchange's notices and the listed payouts, a year at a time.
+ *
+ * Never added together: the two are accounts of the same payouts. Whichever
+ * counts more of them for a year has that year, and the notice where they
+ * count the same, because it is the one with something to open.
+ */
+export function eitherAccount(notices: Dividend[], listed: Dividend[]): Dividend[] {
+  const years = new Map(listed.map((row) => [row.year, row]));
+  for (const row of notices) {
+    const other = years.get(row.year);
+    if (!other || row.payments >= other.payments) years.set(row.year, row);
+  }
+  return [...years.values()].sort((a, b) => b.year - a.year);
+}
+
 /** Reads the stored declarations, building them where there are none. */
 async function getAllDividends(db: Db): Promise<Record<string, Dividend[]>> {
   const cached = await db
@@ -583,8 +635,14 @@ export async function getDividendHistory(
   companyCode: number,
   price: number | null,
 ): Promise<Dividend[]> {
-  const all = await getAllDividends(db);
-  return (all[String(companyCode)] ?? [])
+  const [notices, listed] = await Promise.all([
+    getAllDividends(db),
+    db
+      .collection<ListedSnapshot>("marketSnapshots")
+      .findOne({ key: LISTED_KEY }, { projection: { [`byCompany.${companyCode}`]: 1 } }),
+  ]);
+  const code = String(companyCode);
+  return eitherAccount(notices[code] ?? [], listed?.byCompany?.[code] ?? [])
     .map((d) => ({
       ...d,
       yieldPct: price && price > 0 ? (d.amount / price) * 100 : null,

@@ -185,6 +185,20 @@ export async function checkSignalChangesAndNotify(db: Db): Promise<{
   return { changes, notified: personal.pushed > 0, smsSent };
 }
 
+/**
+ * Forgets what these companies' signals were, so the next check records them
+ * without announcing anything.
+ *
+ * For when weeks of missing sessions are put into a history at once. The
+ * verdict that comes of it is new to this app and not to the market.
+ */
+export async function rebaselineSignals(db: Db, companyCodes: number[]): Promise<void> {
+  if (companyCodes.length === 0) return;
+  await db
+    .collection<SignalHistoryDoc>("signalHistory")
+    .updateMany({ companyCode: { $in: companyCodes } }, { $set: { engine: 0 } });
+}
+
 /** How often the market is re-checked for signal changes. */
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 

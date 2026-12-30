@@ -1,10 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import type { Db } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { getSettings } from "@/lib/settings";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { refreshDashboardSnapshot } from "@/lib/data";
-import { checkSignalChangesAndNotify } from "@/lib/signalHistory";
+import { checkSignalChangesAndNotify, rebaselineSignals } from "@/lib/signalHistory";
+import { fillPriceHistory } from "@/lib/priceFill";
 import { ulaanbaatarDateTime, ulaanbaatarDay } from "@/lib/day";
 import { notifyPriceMoves } from "@/lib/personalAlerts";
 import { getCurrentUser } from "@/lib/auth";
@@ -24,7 +25,8 @@ import { getCurrentUser } from "@/lib/auth";
  * the app.
  */
 
-export const maxDuration = 60;
+/** A minute for the tick itself, and room after it for {@link catchUp}. */
+export const maxDuration = 180;
 
 const SNAPSHOT_KEY = "priceTick";
 
@@ -71,6 +73,25 @@ function currentPrices(quotes: Map<number, LiveQuote>): Record<string, number> {
   return out;
 }
 
+/** What a tick may spend on pages once it has answered. */
+const FILL_BUDGET_MS = 45_000;
+
+/**
+ * Reads the companies whose missing weeks have not been filled in yet.
+ *
+ * A signal worked out on the filled history is not the market having turned,
+ * so nobody is told about it: those companies' signals are taken down afresh
+ * from the rebuilt rows. Forgotten once before the rebuild too, in case the
+ * run is cut off during it.
+ */
+async function catchUp(db: Db): Promise<void> {
+  const { caughtUp } = await fillPriceHistory(db, { budgetMs: FILL_BUDGET_MS, firstOnly: true });
+  if (caughtUp.length === 0) return;
+  await rebaselineSignals(db, caughtUp);
+  await refreshDashboardSnapshot(db);
+  await rebaselineSignals(db, caughtUp);
+}
+
 async function handle(req: NextRequest) {
   const db: Db = await getDb();
 
@@ -86,6 +107,7 @@ async function handle(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const checkedAt = new Date();
+  after(() => catchUp(db).catch((err) => console.error("price tick: catching up failed", err)));
 
   const settings = await getSettings(db).catch(() => ({ extraCaCerts: undefined }));
   // A generous budget: nothing is waiting on this, and giving up early would
