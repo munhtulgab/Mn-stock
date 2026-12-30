@@ -6,10 +6,7 @@ import {
   applyLiveQuotes,
   getDashboardRows,
   refreshDashboardSnapshotIfIdle,
-  rowChange,
-  tradedSession,
   tradedThisMonth,
-  type DashboardRow,
 } from "@/lib/data";
 import { getCurrentUser } from "@/lib/auth";
 import { getPortfolioSummary, getWatchlist } from "@/lib/portfolio";
@@ -17,14 +14,15 @@ import { getMarketIndices, refreshMarketIndicesIfStale } from "@/lib/indices";
 import { fetchMarketOpen } from "@/lib/marketinfo/quotes";
 import { checkSignalChangesIfDue } from "@/lib/signalHistory";
 import { getMarketNews, refreshMarketNews } from "@/lib/marketNews";
+import { boardFrom } from "@/lib/marketBoard";
 import { getSettings } from "@/lib/settings";
 import StockAvatar from "@/components/StockAvatar";
 import Section from "@/components/Section";
 import WatchlistPane from "@/components/WatchlistPane";
 import SignalBadge from "@/components/SignalBadge";
 import Sparkline from "@/components/Sparkline";
-import Num, { Delta, Pct } from "@/components/Num";
-import LiveDot from "@/components/LiveDot";
+import Num, { Pct } from "@/components/Num";
+import { IndexCards, Movers } from "@/components/MarketBoard";
 import PortfolioValueCard from "@/components/PortfolioValueCard";
 import PageHeader from "@/components/PageHeader";
 
@@ -32,14 +30,6 @@ export const dynamic = "force-dynamic";
 
 /** How many of them there are, and the reason the box is the height it is. */
 const TOP_PICKS = 5;
-
-/**
- * How many gainers and how many losers to show. Also what makes a date worth
- * calling a session: a day that produced fewer trades than the two lists ask
- * for has not really opened yet, and yesterday's full board is the more
- * useful thing to show until it has.
- */
-const MOVERS = 6;
 
 export default async function HomePage() {
   const db = await getDb();
@@ -58,9 +48,12 @@ export default async function HomePage() {
     // its own cache, and the page should not wait a second time for it.
     fetchMarketOpen().catch(() => null),
   ]);
-  const { rows, session } = await applyLiveQuotes(snapshot.rows, {
+  const live = await applyLiveQuotes(snapshot.rows, {
     extraCaCerts: settings.extraCaCerts,
   });
+  const { rows, session } = live;
+  // What the page is sent with. It keeps itself current from there on.
+  const board = boardFrom(live, indices, marketOpen);
 
   // Both after the page has been sent. Signals turn during a session, not at
   // the hour the nightly cron happens to run, and news is published all day;
@@ -82,18 +75,6 @@ export default async function HomePage() {
 
   const displayName = user.fullName || user.username || "";
 
-  // Ranked from the rows with the running quotes on them, so these are the
-  // session that is on while one is, and the last one to close otherwise.
-  const moved = tradedSession(rows, MOVERS * 2);
-  const gainers = moved.rows
-    .filter((r) => r.changePct! > 0)
-    .sort((a, b) => b.changePct! - a.changePct!)
-    .slice(0, MOVERS);
-  const losers = moved.rows
-    .filter((r) => r.changePct! < 0)
-    .sort((a, b) => a.changePct! - b.changePct!)
-    .slice(0, MOVERS);
-  const moversSession = moved.session;
   // Untraded listings score 0 across the board; ranking them as "top picks"
   // would just surface whatever sorts first alphabetically. A listing that has
   // not traded this month is excluded for the same reason its indicators are
@@ -124,58 +105,7 @@ export default async function HomePage() {
       />
 
 
-      {indices.length > 0 && (
-        <div className="lg:col-span-2 grid grid-cols-3 gap-2 lg:gap-4">
-          {indices.map((idx) => (
-            <div
-              key={idx.key}
-              className="rounded-2xl bg-app-card border border-app-border p-3 flex flex-col items-center gap-2"
-            >
-              {/* The pulse means the level is moving, so it is shown only
-                  while the exchange says it is in session.
-
-                  `live` on its own does not mean that. It says the running
-                  level was fetched rather than read out of the stored series,
-                  and the exchange's front page answers with the last close
-                  all evening and all weekend — so the dot pulsed around the
-                  clock over a figure that had not changed since Friday. The
-                  exchange's own status settles it; guessing from the clock
-                  would be wrong on a holiday or a half-day.
-
-                  Shown only on a plain `true`. Unknown — the status endpoint
-                  unreachable — is not a session, and a claim the app cannot
-                  back is worse than a missing dot.
-
-                  8px rather than 4. At four it was a speck beside a label
-                  half its own weight, which is not enough to read as the one
-                  thing on the card that is moving. */}
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-app-text leading-none">
-                {idx.live && marketOpen === true && <LiveDot />}
-                <span className="truncate">{idx.label}</span>
-              </div>
-              {/* Full width of the card, so the trend line is inset the same
-                  amount on both sides as the figures under it. */}
-              <div className="w-full">
-                <Sparkline
-                  data={idx.sparkline}
-                  positive={(idx.changePct ?? 0) >= 0}
-                  width={92}
-                  height={26}
-                  fill
-                />
-              </div>
-              <div className="flex items-baseline justify-between gap-1 w-full text-[11px] leading-none">
-                <span className="text-app-muted">
-                  <Num value={idx.value} digits={2} />
-                </span>
-                <span>
-                  <Pct value={idx.changePct} />
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <IndexCards initial={board} />
 
       <Section
         title="Миний хөрөнгө"
@@ -230,27 +160,13 @@ export default async function HomePage() {
 
       {watchlist.length > 0 && <WatchlistPane items={watchlist} />}
 
-      {/* The in-session dot on the heading, once for the whole row, rather
-          than on every card under it: everything on the board traded today,
-          so a dot per card said the same thing six times over. */}
-      <Section
+      <Movers
+        initial={board}
+        side="gainers"
         title="Өсөлттэй"
-        leading={marketOpen === true ? <LiveDot /> : undefined}
-        note={moversSession}
         action={{ href: "/discover", label: "Зах зээл" }}
-        className="lg:col-span-2"
-      >
-        <MoverList rows={gainers} />
-      </Section>
-
-      <Section
-        title="Уналттай"
-        leading={marketOpen === true ? <LiveDot /> : undefined}
-        note={moversSession}
-        className="lg:col-span-2"
-      >
-        <MoverList rows={losers} />
-      </Section>
+      />
+      <Movers initial={board} side="losers" title="Бууралттай" />
 
       {topPicks.length > 0 && (
       <Section
@@ -333,65 +249,6 @@ function Empty({ children }: { children: React.ReactNode }) {
   return (
     <div className="rounded-2xl border border-dashed border-app-border p-5 text-center text-sm text-app-muted">
       {children}
-    </div>
-  );
-}
-
-/**
- * A row of mover cards.
- *
- * The move is there twice, on purpose: in tögrög beside the ticker and in
- * percent beside the price. +14.98% says how hard a stock moved and +525₮
- * what that came to a share, and a reader comparing a 4,000₮ stock with a
- * 17₮ one needs both.
- */
-function MoverList({ rows }: { rows: DashboardRow[] }) {
-  if (rows.length === 0) {
-    return <Empty>Арилжааны мэдээлэл алга.</Empty>;
-  }
-  return (
-    <div className="flex gap-3 overflow-x-auto -mx-4 px-4 lg:mx-0 lg:px-0 lg:grid lg:grid-cols-6 lg:overflow-visible">
-      {rows.map((r) => (
-        <Link
-          key={r.symbol}
-          href={`/stock/${r.symbol}`}
-          className="shrink-0 w-44 lg:w-auto rounded-2xl border border-app-border bg-app-card p-3"
-        >
-          <div className="flex items-center gap-1.5">
-            <StockAvatar symbol={r.symbol} size={18} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="min-w-0 truncate text-sm font-semibold text-app-text leading-tight">
-                  {r.symbol}
-                </span>
-                <span className="ml-auto shrink-0 text-[11px] tabular-nums leading-tight">
-                  <Delta value={rowChange(r)} />
-                </span>
-              </div>
-              <div className="text-[10px] text-app-muted truncate leading-tight">
-                {r.name}
-              </div>
-            </div>
-          </div>
-          <div className="my-1.5">
-            <Sparkline
-              data={r.sparkline}
-              positive={(r.changePct ?? 0) >= 0}
-              width={104}
-              height={28}
-              fill
-            />
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs text-app-text">
-              <Num value={r.lastPrice ?? 0} digits={2} suffix="₮" />
-            </span>
-            <span className="text-xs">
-              <Pct value={r.changePct} />
-            </span>
-          </div>
-        </Link>
-      ))}
     </div>
   );
 }

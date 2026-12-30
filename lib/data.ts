@@ -402,6 +402,8 @@ export interface LiveRows {
   rows: DashboardRow[];
   /** The day the figures describe, as far as anything here can establish. */
   session: string | null;
+  /** The feed's newest entry, e.g. 2026-12-30T10:38:52+08:00; null without one. */
+  at: string | null;
 }
 
 export async function applyLiveQuotes(
@@ -425,17 +427,16 @@ export async function applyLiveQuotes(
   ]);
 
   if (quotes.size === 0 && headings.size === 0) {
-    return { rows, session: latestSessionDate(rows) };
+    return { rows, session: latestSessionDate(rows), at: null };
   }
 
   // What day these figures describe. The feed dates its quotes, so it answers
   // this outright; without it the figures are the stored session's.
-  let session: string | null = null;
+  let at: string | null = null;
   for (const quote of quotes.values()) {
-    const day = quote.at?.slice(0, 10);
-    if (day && (!session || day > session)) session = day;
+    if (quote.at && (!at || quote.at > at)) at = quote.at;
   }
-  session ??= latestSessionDate(rows);
+  const session = at?.slice(0, 10) ?? latestSessionDate(rows);
 
   const updated = rows.map((row) => {
     const live = quotes.get(row.companyCode) ?? headings.get(row.companyCode);
@@ -486,7 +487,7 @@ export async function applyLiveQuotes(
     };
   });
 
-  return { rows: updated, session };
+  return { rows: updated, session, at };
 }
 
 /**
