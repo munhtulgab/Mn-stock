@@ -2,6 +2,9 @@ import type { DividendRow } from "@/lib/analysis/report";
 import { articleSlug } from "@/lib/mse/exchangeNews";
 import Num from "./Num";
 
+/** Where a year with no notice of its own is listed. */
+const LISTED_AT = "https://stock.bbe.mn/";
+
 /**
  * Every payout either source knows this company has made.
  *
@@ -27,7 +30,7 @@ export default function DividendHistory({
 
       {dividends.length === 0 ? (
         <p className="text-xs text-app-muted">
-          МХБ-ийн мэдэгдлээс ногдол ашгийн зарлал олдсонгүй.
+          Ногдол ашгийн зарлал олдсонгүй.
         </p>
       ) : (
         <>
@@ -74,8 +77,9 @@ export default function DividendHistory({
                           site is gone and its numbered addresses with it, so
                           a notice read from there keeps its date and loses
                           its link rather than leading to a page that says
-                          it does not exist. */}
-                      {articleSlug(dividend.url) ? (
+                          it does not exist. A year taken from the listed
+                          payouts leads to that list. */}
+                      {articleSlug(dividend.url) || dividend.url.startsWith(LISTED_AT) ? (
                         <a
                           href={dividend.url}
                           target="_blank"
@@ -94,9 +98,10 @@ export default function DividendHistory({
             </table>
           </div>
           <p className="mt-3 text-[10px] text-app-muted">
-            Он гэдэг нь ашиг олсон жил — МХБ-ийн мэдэгдэлд заасны дагуу. Хагас
-            жилээр хоёр удаа хуваарилсан бол нийлбэрээр нь харуулав. Өгөөжийг
-            өнөөдрийн ханшаар тооцов. Огноон дээр дарж эх мэдэгдлийг үзнэ.
+            Он гэдэг нь ашиг олсон жил: эхний хагас жилд шийдвэрлэснийг өмнөх
+            оных гэж тооцов. Хагас жилээр хоёр удаа хуваарилсан бол нийлбэрээр нь
+            харуулав. Өгөөжийг өнөөдрийн ханшаар тооцов. Огноон дээр дарж эх
+            сурвалжийг үзнэ.
           </p>
         </>
       )}

@@ -4,6 +4,7 @@ import { fetchPriceHistory } from "@/lib/mse/prices";
 import { fetchLatestFinancials } from "@/lib/mse/financials";
 import { newestCloses, refreshCompanySheet, type SheetRow } from "@/lib/companySheet";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
+import { fillPriceHistory } from "@/lib/priceFill";
 import { syncTdb, tdbIsStale } from "@/lib/tdb/store";
 import {
   SESSION_CLOSE,
@@ -493,6 +494,8 @@ async function syncFinancialsForCompany(
  * used to hold two fifths of every run for figures that change four times a
  * year.
  */
+/** Off the top, before any of the exchange's own pages: see lib/priceFill.ts. */
+const FILL_SHARE = 0.2;
 const CATCH_UP_SHARE = 0.2;
 const RECENT_SHARE = 0.6;
 const PRICE_SHARE = 0.8;
@@ -672,6 +675,8 @@ export interface SyncBatchResult {
   financialsProcessed: string[];
   /** Closes taken from the live feed because the trading table had none. */
   liveSessionsStored: number;
+  /** Companies that had weeks of missing sessions put in at once. */
+  filledIn: number[];
   /** Company pages the exchange refused, or that were not asked for after it had. */
   refused: number;
   priceCursorAfter: number;
@@ -761,6 +766,13 @@ export async function runSyncBatch(
     if (listed > 0) console.log(`runSyncBatch: ${listed} closes taken from the company list`);
   } catch (err) {
     console.error("storing the company list's closes failed", err);
+  }
+  // Last of the three, so a page is only read for what the first two lack.
+  let filledIn: number[] = [];
+  try {
+    filledIn = (await fillPriceHistory(db, { budgetMs: maxMs * FILL_SHARE })).caughtUp;
+  } catch (err) {
+    console.error("filling the price history failed", err);
   }
 
   await reportCoverage(db).catch((err) => console.error("price coverage unavailable", err));
@@ -923,6 +935,7 @@ export async function runSyncBatch(
     pricesProcessed,
     financialsProcessed,
     liveSessionsStored,
+    filledIn,
     refused,
     priceCursorAfter: priceCursor,
     financialsCursorAfter: financialsCursor,

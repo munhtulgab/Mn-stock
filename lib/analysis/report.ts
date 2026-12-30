@@ -120,7 +120,9 @@ export interface StockAnalysis {
 }
 
 /**
- * The dividend history, from the exchange's own notices and nothing else.
+ * The dividend history, by the year whose profit was paid out: from the
+ * exchange's own notices, and from the dated payouts stock.bbe.mn lists where
+ * the notices fall short.
  *
  * Datalab used to be merged in here and no longer is, because the two count
  * years differently and a table cannot hold both. Datalab counts a payment in

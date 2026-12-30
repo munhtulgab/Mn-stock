@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb, ensureIndexes } from "@/lib/mongodb";
 import { runSyncBatch } from "@/lib/sync";
-import { checkSignalChangesAndNotify } from "@/lib/signalHistory";
+import { checkSignalChangesAndNotify, rebaselineSignals } from "@/lib/signalHistory";
 import { getDashboardRows, refreshDashboardSnapshot, tradedSession } from "@/lib/data";
 import { notifyPriceMoves } from "@/lib/personalAlerts";
 import { refreshMarketIndices } from "@/lib/indices";
@@ -86,6 +86,9 @@ async function handle(req: NextRequest) {
     let snapshotRows = 0;
     try {
       snapshotRows = await refreshDashboardSnapshot(db);
+      // Weeks of sessions arriving at once move a verdict without the market
+      // having moved, and nobody is to be told that it did.
+      await rebaselineSignals(db, result.filledIn);
     } catch (err) {
       console.error("dashboard snapshot refresh failed", err);
     }
