@@ -3,6 +3,12 @@ import { computeRecommendation } from "@/lib/recommendation";
 import { syncPricesForCompany } from "@/lib/sync";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { headingQuotesFor } from "@/lib/mse/quote";
+import {
+  getCompanySheet,
+  laterClose,
+  refreshCompanySheet,
+  type CompanySheet,
+} from "@/lib/companySheet";
 import { amountFromPct, priorClose as sessionPriorClose, sessionChangePct } from "@/lib/priceChange";
 import { ulaanbaatarDay } from "@/lib/day";
 import { needsPriceRefresh } from "@/lib/priceFreshness";
@@ -22,6 +28,11 @@ export interface DashboardRow {
   companyCode: number;
   lastPrice: number | null;
   lastDate: string | null;
+  /**
+   * Set where the price is from a session after `lastDate` whose own date is
+   * not known: `lastDate` is then only the last one the history holds.
+   */
+  undated?: boolean;
   changePct: number | null;
   /**
    * The same move in tögrög. Optional because snapshots stored before it was
@@ -200,9 +211,29 @@ function buildRow(
    * analysis could not be built.
    */
   combined: CombinedSignal | undefined,
+  /** Every company's last price, for one that has traded since the history ends. */
+  sheet: CompanySheet | null = null,
 ): DashboardRow {
   const last = prices.at(-1) ?? null;
   const prev = prices.length > 1 ? prices[prices.length - 2] : null;
+  const later = laterClose(sheet, security.symbol, last);
+  if (later) {
+    return {
+      symbol: security.symbol,
+      name: security.name,
+      classification: security.classification,
+      companyCode: security.companyCode,
+      lastPrice: later.price,
+      lastDate: later.date ?? last?.date ?? null,
+      undated: later.date === null,
+      changePct: later.changePct,
+      change: later.previousClose !== null ? later.price - later.previousClose : null,
+      volume: null,
+      signal: combined?.signal ?? null,
+      score: combined?.score ?? null,
+      sparkline: [...recentSparkline(prices), later.price].slice(-SPARKLINE_POINTS),
+    };
+  }
   const changePct = sessionChangePct(last, prev);
   const base = sessionPriorClose(last, prev);
 
@@ -270,7 +301,7 @@ async function computeDashboardRows(
   // No financials read here any more. They were fetched to work out a market
   // median P/E for the rule engine that used to fill in a row's verdict, and
   // with that gone this is one fewer full-collection read on every rebuild.
-  const [securities, pricesByCompany, combined] =
+  const [securities, pricesByCompany, combined, sheet] =
     await Promise.all([
       db
         .collection<Security>("securities")
@@ -289,9 +320,10 @@ async function computeDashboardRows(
           return new Map<number, CombinedSignal>();
         },
       ),
+      refreshCompanySheet(db),
     ]);
 
-  return securities.map((security) =>
+  const rows = securities.map((security) =>
     buildRow(
       security,
       withLivePoint(
@@ -300,8 +332,14 @@ async function computeDashboardRows(
         security.companyCode,
       ),
       combined.get(security.companyCode),
+      sheet,
     ),
   );
+  const undated = rows.filter((row) => row.undated).length;
+  if (undated > 0) {
+    console.log(`market list: ${undated} companies priced from the sheet, past their stored history`);
+  }
+  return rows;
 }
 
 const SNAPSHOT_KEY = "dashboardRows";
@@ -312,7 +350,7 @@ const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
  * sync — e.g. the sparkline calendar-window fallback below. A stored
  * snapshot from an older version is treated as stale regardless of age.
  */
-const DASHBOARD_SCHEMA_VERSION = 5;
+const DASHBOARD_SCHEMA_VERSION = 6;
 
 interface MarketSnapshot {
   key: string;
@@ -478,6 +516,7 @@ export async function applyLiveQuotes(
       changePct,
       change,
       lastDate: liveDate,
+      undated: false,
       volume: live.volume ?? row.volume,
       // Keep the line ending where the number says it does.
       sparkline:
@@ -762,13 +801,19 @@ export async function ensurePricesCurrent(
  * volume and line, and leaves its verdict to the next rebuild as before.
  */
 async function refreshSnapshotRow(db: Db, security: Security): Promise<void> {
-  const row = buildRow(security, await getRecentPrices(db, security.companyCode), undefined);
+  const row = buildRow(
+    security,
+    await getRecentPrices(db, security.companyCode),
+    undefined,
+    await getCompanySheet(db),
+  );
   await db.collection<MarketSnapshot>("marketSnapshots").updateOne(
     { key: SNAPSHOT_KEY, "rows.companyCode": security.companyCode },
     {
       $set: {
         "rows.$.lastPrice": row.lastPrice,
         "rows.$.lastDate": row.lastDate,
+        "rows.$.undated": row.undated ?? false,
         "rows.$.changePct": row.changePct,
         "rows.$.change": row.change,
         "rows.$.volume": row.volume,

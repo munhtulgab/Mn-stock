@@ -31,6 +31,9 @@ function Fact({
 
 /** Tugriks at the scale a listed company is valued in. */
 function Money({ value }: { value: number }) {
+  if (Math.abs(value) >= 1_000_000_000_000) {
+    return <Num value={value / 1_000_000_000_000} digits={2} suffix="их наяд" />;
+  }
   if (Math.abs(value) >= 1_000_000_000) {
     return <Num value={value / 1_000_000_000} digits={1} suffix="тэрбум" />;
   }
@@ -137,6 +140,23 @@ export default function YearPanel({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The one figure known for a company Datalab does not cover. Its listing is
+ * short of half the market; the capitalisation comes from a sheet of all of
+ * it.
+ */
+export function MarketCapPanel({ value }: { value: number }) {
+  return (
+    <div className="rounded-2xl border border-app-border bg-app-card p-4">
+      <div className="flex items-baseline justify-between gap-2 mb-3">
+        <h2 className="text-sm font-semibold text-app-text">Зах зээлийн үнэлгээ</h2>
+        <span className="text-[10px] text-app-muted">marketinfo.mn</span>
+      </div>
+      <Fact label="Сүүлийн ханшаар, ₮" value={<Money value={value} />} />
     </div>
   );
 }

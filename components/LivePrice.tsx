@@ -95,6 +95,7 @@ export default function LivePrice({
           quote.date && (
             <span className="whitespace-nowrap">
               {quote.date}
+              {quote.undated && "-с хойш"}
               {quote.at && ` ${quote.at}`}
             </span>
           )

@@ -21,6 +21,8 @@ export interface Quote {
   lastTrade?: number | null;
   changePct: number | null;
   date: string | null;
+  /** The price is from after `date`, on a day the source does not state. */
+  undated?: boolean;
   /** Exchange entry time, "HH:MM", when the quote is live. */
   at?: string | null;
   /** The same entry time in full, e.g. 2026-08-06T10:55:12+08:00. */

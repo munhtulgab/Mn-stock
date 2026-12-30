@@ -1,3 +1,4 @@
+import { getCompanySheet } from "@/lib/companySheet";
 import type { Db } from "mongodb";
 import type { Financials, PricePoint, Security } from "@/lib/types";
 import { getIndexSeries, type IndexSeries } from "@/lib/indexHistory";
@@ -98,6 +99,8 @@ export interface StockAnalysis {
    * single session in this share has actually looked like.
    */
   profile: TdbProfile | null;
+  /** At the last price, for every listed company; null for a fund. */
+  marketCap: number | null;
   distribution: TdbReturnDistribution | null;
   combined: CombinedSignal;
   dividends: DividendRow[];
@@ -632,7 +635,7 @@ export async function buildAnalysis(
 ): Promise<StockAnalysis> {
   const from = `${Number(today.slice(0, 4)) - HISTORY_YEARS}${today.slice(4)}`;
 
-  const [storedCandles, context, noticeDividends, tdb, goldPoints] =
+  const [storedCandles, context, noticeDividends, tdb, sheet, goldPoints] =
     await Promise.all([
       getCandles(db, security.companyCode, from),
       loadMarketContext(db),
@@ -641,6 +644,7 @@ export async function buildAnalysis(
         profile: null,
         distribution: null,
       })),
+      getCompanySheet(db),
       // Only for the listings that are a metal. Every other company reads
       // its own history, and asking Mongolbank about APU would be a request
       // per page view for a series nothing on the page would draw.
@@ -657,6 +661,9 @@ export async function buildAnalysis(
   const candles = withLiveCandle(storedCandles, live);
   const analysis = analyseCompany(context, security, candles, price, today);
   const goldBasis = buildGoldBasis(goldPoints, candles, context.top20, today);
+
+  const marketCap =
+    sheet?.rows.get(security.symbol)?.marketCap ?? tdb.profile?.marketCap ?? null;
 
   return {
     ...analysis,
@@ -676,7 +683,10 @@ export async function buildAnalysis(
         })
       : analysis.combined,
     riskYears: RISK_YEARS,
-    profile: tdb.profile,
+    // Datalab's own capitalisation is as old as its last visit; the sheet's
+    // is at the last price.
+    profile: tdb.profile ? { ...tdb.profile, marketCap } : null,
+    marketCap,
     distribution: tdb.distribution,
     dividends: dividendRows(noticeDividends),
     candles,

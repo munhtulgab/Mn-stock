@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Db } from "mongodb";
 import { getDb } from "@/lib/mongodb";
 import { getSettings } from "@/lib/settings";
+import { getCompanySheet, laterClose } from "@/lib/companySheet";
 import { ensurePricesCurrent } from "@/lib/data";
 import {
   DETAIL_BUDGET_MS,
@@ -166,6 +167,25 @@ export async function GET(
       isLive: marketOpen === true,
       marketOpen,
       source: "open.mse.mn",
+      checkedAt: new Date().toISOString(),
+    });
+  }
+
+  // Traded since the stored history ends, on a day nothing here states. The
+  // page asks the same question before it renders.
+  const later = laterClose(await getCompanySheet(db), security.symbol, last);
+  if (later) {
+    return NextResponse.json({
+      symbol: security.symbol,
+      price: later.price,
+      changePct: later.changePct,
+      previousClose: later.previousClose,
+      date: later.date ?? last?.date ?? null,
+      undated: later.date === null,
+      at: null,
+      isLive: false,
+      marketOpen,
+      source: "marketinfo.mn",
       checkedAt: new Date().toISOString(),
     });
   }

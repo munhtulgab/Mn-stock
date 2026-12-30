@@ -11,6 +11,7 @@ import type {
 import { STARTING_CASH_BALANCE } from "@/lib/types";
 import { fetchLiveQuotes, type LiveQuote } from "@/lib/marketinfo/quotes";
 import { headingQuotesFor } from "@/lib/mse/quote";
+import { getCompanySheet, laterClose } from "@/lib/companySheet";
 import { priorClose } from "@/lib/priceChange";
 export * from "@/lib/holdings";
 import type { HoldingView } from "@/lib/holdings";
@@ -227,6 +228,34 @@ async function currentPricesFor(
   return prices;
 }
 
+/**
+ * The last of the three: a company that has traded since the stored history
+ * ends, and not today. Its price is known and its day is not, so it is worth
+ * the new price and has gained nothing today.
+ */
+async function withLaterCloses(
+  db: Db,
+  items: { companyCode: number; symbol: string }[],
+  latest: Map<number, { last: PricePoint | null }>,
+  live: Map<number, RunningPrice>,
+): Promise<Map<number, RunningPrice>> {
+  const missing = items.filter((item) => !live.has(item.companyCode));
+  if (missing.length === 0) return live;
+
+  const sheet = await getCompanySheet(db);
+  const prices = new Map(live);
+  for (const { companyCode, symbol } of missing) {
+    const later = laterClose(sheet, symbol, latest.get(companyCode)?.last ?? null);
+    if (!later) continue;
+    prices.set(companyCode, {
+      price: later.price,
+      previousClose: later.date !== null ? later.previousClose : later.price,
+      date: later.date,
+    });
+  }
+  return prices;
+}
+
 export async function getPortfolioSummary(
   db: Db,
   userId: string,
@@ -291,15 +320,20 @@ export async function valuePortfolio(
   ]);
   // The feed's own figure still wins, should it ever carry a fund: the
   // second map is every feed price plus the pages for whatever it lacked.
-  const livePrices = new Map([
-    ...fundPrices,
-    ...(await currentPricesFor(
-      holdingDocs.filter((h) => !isFund(h)),
-      pricesByCode,
-      feedPrices,
-      options.quoteWaitMs,
-    )),
-  ]);
+  const livePrices = await withLaterCloses(
+    db,
+    holdingDocs,
+    pricesByCode,
+    new Map([
+      ...fundPrices,
+      ...(await currentPricesFor(
+        holdingDocs.filter((h) => !isFund(h)),
+        pricesByCode,
+        feedPrices,
+        options.quoteWaitMs,
+      )),
+    ]),
+  );
 
   let holdingsValue = 0;
   let totalCostBasis = 0;
@@ -375,7 +409,7 @@ async function resolveSecurity(db: Db, symbol: string): Promise<Security> {
  */
 async function getFillPrice(
   db: Db,
-  companyCode: number,
+  { companyCode, symbol }: Pick<Security, "companyCode" | "symbol">,
   side: OrderSide,
 ): Promise<number> {
   try {
@@ -387,6 +421,8 @@ async function getFillPrice(
     // The stored close stands in below.
   }
   const { last } = await getLatestTwoPrices(db, companyCode);
+  const later = laterClose(await getCompanySheet(db), symbol, last);
+  if (later) return later.price;
   if (!last) throw new PortfolioError("Ханшийн мэдээлэл олдсонгүй");
   return last.close;
 }
@@ -404,7 +440,7 @@ export async function buyStock(
     throw new PortfolioError("Тоо ширхэг бүхэл, эерэг тоо байх ёстой");
   }
   const security = await resolveSecurity(db, symbol);
-  const price = await getFillPrice(db, security.companyCode, "BUY");
+  const price = await getFillPrice(db, security, "BUY");
   const total = price * quantity;
 
   await getOrCreatePortfolio(db, userId);
@@ -471,7 +507,7 @@ export async function sellStock(
     throw new PortfolioError("Тоо ширхэг бүхэл, эерэг тоо байх ёстой");
   }
   const security = await resolveSecurity(db, symbol);
-  const price = await getFillPrice(db, security.companyCode, "SELL");
+  const price = await getFillPrice(db, security, "SELL");
   const total = price * quantity;
 
   // Same reasoning as the purchase: the holding is checked and reduced in one
@@ -550,7 +586,12 @@ export async function getWatchlist(
     livePricesFor(companyCodes),
   ]);
   const securityByCode = new Map(securities.map((s) => [s.companyCode, s]));
-  const livePrices = await currentPricesFor(items, pricesByCode, feedPrices);
+  const livePrices = await withLaterCloses(
+    db,
+    items,
+    pricesByCode,
+    await currentPricesFor(items, pricesByCode, feedPrices),
+  );
 
   return items.map((item) => {
     const { last, prev } = pricesByCode.get(item.companyCode) ?? {
