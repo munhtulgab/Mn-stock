@@ -17,7 +17,11 @@ const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 const TIMEOUT_MS = 12_000;
-const CACHE_MS = 30_000;
+/**
+ * As short as a quote's, so the levels and the prices beside them are of the
+ * same moment. Half a minute here put the index cards behind the movers.
+ */
+const CACHE_MS = 5_000;
 
 /** The feed's display names, mapped to the keys the cards already use. */
 const NAME_TO_KEY: Record<string, IndexKey> = {
@@ -99,6 +103,7 @@ export async function fetchLiveIndices(): Promise<Map<IndexKey, LiveIndex>> {
     try {
       const res = await fetch(ENDPOINT, {
         headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+        cache: "no-store",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (!res.ok) return cache?.indices ?? new Map();
