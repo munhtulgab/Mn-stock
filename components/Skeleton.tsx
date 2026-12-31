@@ -78,7 +78,7 @@ export function SkeletonRows({ count = 6 }: { count?: number }) {
 export function SkeletonHero() {
   return (
     <div
-      className="relative overflow-hidden rounded-3xl border border-app-border bg-app-card p-5 min-h-[26.2rem] skeleton-stagger"
+      className="relative overflow-hidden rounded-3xl border border-app-border bg-app-card p-5 min-h-[18.3rem] lg:min-h-[26.2rem] skeleton-stagger"
       style={row(0)}
     >
       <SkeletonBox className="h-3 w-24" />

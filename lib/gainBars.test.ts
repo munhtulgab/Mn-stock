@@ -20,6 +20,17 @@ test("no month leaves the space the bars are given", () => {
   }
 });
 
+test("a shorter stage carries the same chart in proportion", () => {
+  const full = gainChart([100, -50, 25], 358);
+  const half = gainChart([100, -50, 25], 358, 143);
+  assert.ok(Math.abs(half.zero - full.zero / 2) < 1e-9);
+  full.bars.forEach((bar, i) => {
+    assert.ok(Math.abs(half.bars[i].y - bar.y / 2) < 1e-9);
+    assert.ok(Math.abs(half.bars[i].height - bar.height / 2) < 1e-9);
+    assert.equal(half.bars[i].x, bar.x);
+  });
+});
+
 test("an empty month has a line and no bars", () => {
   const chart = gainChart([], 358);
   assert.equal(chart.bars.length, 0);

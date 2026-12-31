@@ -6,7 +6,10 @@
  * cannot place the same day in two different spots.
  */
 
-/** Height of the stage the bars stand on, in CSS pixels. */
+/**
+ * The height the figures below are given at, in CSS pixels. A stage of any
+ * other height — a phone's is shorter — has everything on it in proportion.
+ */
 export const STAGE_HEIGHT = 286;
 
 /** The space from the card's edge to the first and the last bar. */
@@ -37,17 +40,20 @@ export interface GainChart {
   bars: GainBar[];
 }
 
-export function gainChart(gains: number[], width: number): GainChart {
+export function gainChart(gains: number[], width: number, height = STAGE_HEIGHT): GainChart {
+  const part = height / STAGE_HEIGHT;
+  const topmost = TOP * part;
+  const lowest = BOTTOM * part;
   const best = Math.max(0, ...gains);
   const worst = -Math.min(0, ...gains);
   // The line sits where the month's own best and worst put it, within reason:
   // too high and the gains have no room, too low and the losses hang behind
   // the animals.
   const share = best + worst > 0 ? best / (best + worst) : 1;
-  const zero = Math.min(120, Math.max(44, TOP + (BOTTOM - TOP) * share));
+  const zero = Math.min(120 * part, Math.max(44 * part, topmost + (lowest - topmost) * share));
   const scale = Math.min(
-    best > 0 ? (zero - TOP) / best : Infinity,
-    worst > 0 ? (BOTTOM - zero) / worst : Infinity,
+    best > 0 ? (zero - topmost) / best : Infinity,
+    worst > 0 ? (lowest - zero) / worst : Infinity,
   );
   const left = SIDE;
   const right = Math.max(left, width - SIDE);
@@ -61,12 +67,12 @@ export function gainChart(gains: number[], width: number): GainChart {
     bars: gains.map((gain, i) => {
       const rose = gain >= 0;
       const tall = Number.isFinite(scale) ? Math.abs(gain) * scale : 0;
-      const height = Math.max(LEAST, tall);
+      const drawn = Math.max(LEAST, tall);
       return {
         x: left + column * (i + 0.5) - body / 2,
-        y: rose ? zero - height : zero,
+        y: rose ? zero - drawn : zero,
         width: body,
-        height,
+        height: drawn,
         rose,
       };
     }),
