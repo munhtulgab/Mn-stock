@@ -20,6 +20,12 @@ const nextConfig: NextConfig = {
         source: "/loading.webp",
         headers: [{ key: "Cache-Control", value: "public, max-age=604800" }],
       },
+      // The bull and the bear on the home page, on the same terms: a changed
+      // model wants a new filename.
+      {
+        source: "/3d/:file*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=604800" }],
+      },
     ]);
   },
 
