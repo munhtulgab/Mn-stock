@@ -26,7 +26,7 @@ import {
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { gainChart } from "@/lib/gainBars";
+import { gainChart, STAGE_HEIGHT } from "@/lib/gainBars";
 
 /**
  * The 3D stage of the portfolio card: a charging bull and a clawing bear,
@@ -53,12 +53,16 @@ function key(x: number, points: readonly (readonly [number, number])[]): number 
   return points[points.length - 1][1];
 }
 
-/** CSS pixels to one unit of the scene, where the card is wide enough. */
+/**
+ * CSS pixels to one unit of the scene, where the card is wide enough; and on
+ * a stage too short for that, the share of its height a unit takes instead.
+ */
 const SCALE = 54;
+const SCALE_OF_HEIGHT = 0.21;
 /** The two of them, horn to rear, in units: 3.57 of bull and 2.57 of bear. */
 const BULL = 3.57;
 const BEAR = 2.57;
-/** Pixels of ground in front of their feet. */
+/** Pixels of ground in front of their feet, on a full-height stage. */
 const APRON = 34;
 /** As far from the middle as the fight may drift on a wide card. */
 const ROAM = 2.4;
@@ -348,7 +352,7 @@ void main() {
     front.lookAt(0, lift, 0);
     front.updateMatrixWorld();
 
-    const chart = gainChart(gains, canvas.clientWidth);
+    const chart = gainChart(gains, canvas.clientWidth, canvas.clientHeight);
     for (const { mesh } of posts.splice(chart.bars.length)) {
       scene.remove(mesh);
       mesh.material.dispose();
@@ -596,9 +600,9 @@ void main() {
     renderer.setSize(width, tall, false);
     dust.ratio.value = ratio;
     // The pair and a little air beside them, however narrow the phone.
-    const scale = Math.min(SCALE, width / 6.62);
+    const scale = Math.min(SCALE, tall * SCALE_OF_HEIGHT, width / 6.62);
     const units = tall / scale;
-    lift = units / 2 - APRON / scale;
+    lift = units / 2 - (APRON * tall) / STAGE_HEIGHT / scale;
     camera.aspect = width / tall;
     camera.fov = MathUtils.radToDeg(2 * Math.atan(units / 2 / DISTANCE));
     camera.updateProjectionMatrix();

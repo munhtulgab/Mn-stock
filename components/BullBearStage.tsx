@@ -84,6 +84,7 @@ export default function BullBearStage({
   // which does not know how wide it will be. Worked out for a phone, which is
   // what nearly every reader of it is holding.
   const chart = gainChart(gains, 358);
+  const down = (px: number) => `${(px / STAGE_HEIGHT) * 100}%`;
   const across = (px: number) =>
     `calc(${chart.left}px + (100% - ${2 * chart.left}px) * ${(px - chart.left) / (chart.right - chart.left)})`;
 
@@ -91,15 +92,14 @@ export default function BullBearStage({
     <div
       role="img"
       aria-label={`Бух өнөөдрийн өсөлтийг, баавгай уналтыг илэрхийлнэ. Өсөлтийн эзлэх хувь ${Math.round(share * 100)}%. Ард нь сүүлийн 30 хоногийн өдөр бүрийн ашиг, алдагдлын багана.`}
-      className="relative"
-      style={{ height: STAGE_HEIGHT }}
+      className="relative h-[197px] lg:h-[286px]"
     >
       <div
         className={`absolute inset-0 transition-opacity duration-300 ${ready ? "opacity-0" : "opacity-100"}`}
       >
         <div
           className="absolute h-px bg-[#5f8d78]"
-          style={{ left: chart.left, right: chart.left, top: chart.zero }}
+          style={{ left: chart.left, right: chart.left, top: down(chart.zero) }}
         />
         {chart.bars.map((bar, i) => {
           const today = i === chart.bars.length - 1;
@@ -113,8 +113,8 @@ export default function BullBearStage({
               style={{
                 left: across(bar.x),
                 width: `calc((100% - ${2 * chart.left}px) * ${bar.width / (chart.right - chart.left)})`,
-                top: bar.y,
-                height: bar.height,
+                top: down(bar.y),
+                height: down(bar.height),
               }}
             />
           );
@@ -125,7 +125,7 @@ export default function BullBearStage({
           alt=""
           width={358}
           height={286}
-          className="absolute bottom-0 left-1/2 w-full max-w-[358px] h-auto -translate-x-1/2"
+          className="absolute bottom-0 left-1/2 h-auto w-[272px] max-w-none -translate-x-1/2 lg:w-[358px]"
         />
       </div>
       {/* A new element each time: a canvas whose context was given up does
