@@ -10,6 +10,8 @@ import {
 } from "@/lib/data";
 import { getCurrentUser } from "@/lib/auth";
 import { getPortfolioSummary, getWatchlist } from "@/lib/portfolio";
+import { endingWith, getDailyGains } from "@/lib/dailyGains";
+import { bullShare } from "@/lib/gainBars";
 import { getMarketIndices, refreshMarketIndicesIfStale } from "@/lib/indices";
 import { fetchMarketOpen } from "@/lib/marketinfo/quotes";
 import { checkSignalChangesIfDue } from "@/lib/signalHistory";
@@ -48,9 +50,12 @@ export default async function HomePage() {
     // its own cache, and the page should not wait a second time for it.
     fetchMarketOpen().catch(() => null),
   ]);
-  const live = await applyLiveQuotes(snapshot.rows, {
-    extraCaCerts: settings.extraCaCerts,
-  });
+  const [live, month] = await Promise.all([
+    applyLiveQuotes(snapshot.rows, { extraCaCerts: settings.extraCaCerts }),
+    // The picture behind the figure, never the figure: a page that could not
+    // work out the month still says what the portfolio is worth.
+    getDailyGains(db, user._id!, portfolio.holdings).catch(() => []),
+  ]);
   const { rows, session } = live;
   // What the page is sent with. It keeps itself current from there on.
   const board = boardFrom(live, indices, marketOpen);
@@ -102,8 +107,9 @@ export default async function HomePage() {
         totalValue={portfolio.totalValue}
         todayGain={portfolio.todayGain}
         todayGainPct={portfolio.todayGainPct}
+        share={bullShare(portfolio.todayUp, portfolio.todayDown)}
+        gains={endingWith(month, session, portfolio.todayGain).map((day) => day.gain)}
       />
-
 
       <IndexCards initial={board} />
 

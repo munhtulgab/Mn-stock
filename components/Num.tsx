@@ -2,7 +2,7 @@
  * Money and percentage figures, with the whole number set heavier and larger
  * than the decimals so a column of them scans at a glance.
  */
-function split(value: number, digits: number): { whole: string; frac: string } {
+export function splitFigure(value: number, digits: number): { whole: string; frac: string } {
   const text = Math.abs(value).toLocaleString("mn-MN", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
@@ -27,7 +27,7 @@ export default function Num({
   showSign?: boolean;
   className?: string;
 }) {
-  const { whole, frac } = split(value, digits);
+  const { whole, frac } = splitFigure(value, digits);
   const sign = value < 0 ? "-" : showSign ? "+" : "";
 
   return (

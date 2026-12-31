@@ -28,6 +28,9 @@ export interface PortfolioSummary {
   totalGainLossPct: number | null;
   todayGain: number;
   todayGainPct: number | null;
+  /** The two sides of `todayGain`, both positive: what rose, and what fell. */
+  todayUp: number;
+  todayDown: number;
 }
 
 /**
@@ -337,7 +340,8 @@ export async function valuePortfolio(
 
   let holdingsValue = 0;
   let totalCostBasis = 0;
-  let todayGain = 0;
+  let todayUp = 0;
+  let todayDown = 0;
 
   const holdings: HoldingView[] = holdingDocs.map((h) => {
     const { last, prev } = pricesByCode.get(h.companyCode) ?? {
@@ -355,7 +359,9 @@ export async function valuePortfolio(
     // the price is a running one or the last published close.
     const base = sessionBase(running, last, prev);
     if (currentPrice !== null && base !== null) {
-      todayGain += (currentPrice - base) * h.quantity;
+      const moved = (currentPrice - base) * h.quantity;
+      if (moved > 0) todayUp += moved;
+      else todayDown -= moved;
     }
     return {
       companyCode: h.companyCode,
@@ -373,6 +379,7 @@ export async function valuePortfolio(
 
   const totalValue = cashBalance + holdingsValue;
   const totalGainLoss = holdingsValue - totalCostBasis;
+  const todayGain = todayUp - todayDown;
 
   return {
     cashBalance,
@@ -384,6 +391,8 @@ export async function valuePortfolio(
     totalGainLossPct: totalCostBasis > 0 ? (totalGainLoss / totalCostBasis) * 100 : null,
     todayGain,
     todayGainPct: totalValue > todayGain ? (todayGain / (totalValue - todayGain)) * 100 : null,
+    todayUp,
+    todayDown,
   };
 }
 

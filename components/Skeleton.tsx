@@ -71,14 +71,14 @@ export function SkeletonRows({ count = 6 }: { count?: number }) {
 /**
  * The portfolio card's place at the top of a page.
  *
- * Taller than the sum of its lines, because the real card is: it carries the
- * bull and the bear at its edges, and a placeholder that stops at the text
- * left the page visibly growing when it landed.
+ * As tall as the real one, which is mostly the bull and the bear under its
+ * figures: a placeholder that stopped at the text left the page visibly
+ * growing when it landed.
  */
 export function SkeletonHero() {
   return (
     <div
-      className="relative overflow-hidden rounded-3xl border border-app-border bg-app-card p-5 min-h-[9.5rem] skeleton-stagger"
+      className="relative overflow-hidden rounded-3xl border border-app-border bg-app-card p-5 min-h-[26.2rem] skeleton-stagger"
       style={row(0)}
     >
       <SkeletonBox className="h-3 w-24" />

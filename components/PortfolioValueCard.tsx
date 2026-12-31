@@ -1,104 +1,91 @@
 "use client";
 
 import { useState } from "react";
-import Num from "@/components/Num";
-import {
-  ArrowUpIcon,
-  ArrowDownIcon,
-  BearMark,
-  BullMark,
-  CandlesMark,
-  EyeIcon,
-} from "@/components/icons";
+import Num, { splitFigure } from "@/components/Num";
+import BullBearStage from "@/components/BullBearStage";
+import { EyeIcon } from "@/components/icons";
 
+/**
+ * The size the total is set in, by how many characters it runs to.
+ *
+ * Held to the width of the phone as well as to a ceiling: seven digits fill
+ * the line on a 390px screen, and the same size on a 320px one, or with two
+ * more digits, would run out of the card.
+ */
+function totalSize(whole: string): string {
+  if (whole.length <= 9) return "min(43px, 11.4vw)";
+  if (whole.length <= 11) return "min(37px, 9.6vw)";
+  return "min(30px, 7.8vw)";
+}
+
+/**
+ * What the portfolio is worth, over the bull and the bear fighting for it.
+ *
+ * Its own dark ground in both themes: it is a stage with a light on it, and
+ * a white one has nothing to light.
+ */
 export default function PortfolioValueCard({
   totalValue,
   todayGain,
   todayGainPct,
+  share,
+  gains,
 }: {
   totalValue: number;
   todayGain: number;
   todayGainPct: number | null;
+  /** How much of today's movement was up, 0 to 1. */
+  share: number;
+  /** The month's daily gains, oldest first, today's last. */
+  gains: number[];
 }) {
   const [hidden, setHidden] = useState(false);
-  const gained = todayGain >= 0;
+  const { whole, frac } = splitFigure(totalValue, 2);
 
   return (
-    <div className="lg:col-span-2 relative overflow-hidden rounded-3xl bg-linear-to-br from-brand to-brand-dark p-5 text-black">
-      {/* The chart down the middle, and the two animals arguing about it, a
-          half of the card each. Watermarks: they say nothing the figures do
-          not, so they are hidden from a screen reader and kept faint enough
-          that the number stays the loudest thing here.
+    <div className="lg:col-span-2 overflow-hidden rounded-3xl bg-[#06301f] text-white">
+      <div className="px-5 pt-4">
+        <div className="flex items-center justify-between">
+          <div className="text-sm text-[#b4d6c5]">Багцын үнэ цэнэ</div>
+          <button
+            type="button"
+            onClick={() => setHidden((v) => !v)}
+            aria-label={hidden ? "Үнэ цэнийг харуулах" : "Үнэ цэнийг нуух"}
+            className="-my-2 -mr-3 grid size-11 place-items-center text-[#b4d6c5] transition-colors hover:text-white"
+          >
+            <EyeIcon off={hidden} />
+          </button>
+        </div>
 
-          The chart comes first because it goes behind. These three are
-          absolutely positioned siblings with nothing to order them but the
-          order they are written in, and the candles used to be written in the
-          middle — which put them over the bull and under the bear, so the
-          same drawing was in front on one side of the card and behind on the
-          other. Written first it is behind both, which is where a thing two
-          animals are standing over belongs.
-
-          Wider than it was, and no longer waiting for a large screen. It was
-          a 112px icon that appeared from `sm` up; it is the picture the card
-          is built around now, so it takes half the width and as much of the
-          height as the card will give it — and rather more than half on a
-          phone, where half of 358px puts twenty-six sessions in 179 and the
-          run comes out as specks. Given the extra width it reads as a chart
-          again, and it is drawn a shade fainter than the two animals so that
-          it stays the thing behind them rather than a third thing competing
-          at the same strength.
-
-          Each animal gets half the width and a ceiling of the card's own
-          height. Which of the two bounds binds depends on the shape of the
-          card, and the SVG settles it: the bull is a long charging profile,
-          the bear a tall rearing one, so on a phone the bull is held by the
-          width and the bear by the height. Either way each one fills its half
-          as far as it can without distorting.
-
-          Whichever bound binds, each is pushed hard against its own end of the
-          card — the marks themselves carry the anchoring, so the half that is
-          left over opens towards the middle rather than the edge. */}
-      <CandlesMark className="pointer-events-none absolute left-1/2 top-1/2 w-[62%] sm:w-1/2 max-h-[82%] -translate-x-1/2 -translate-y-1/2 opacity-[0.14]" />
-      <BullMark className="pointer-events-none absolute left-0 top-1/2 w-1/2 max-h-full -translate-y-1/2 opacity-[0.17]" />
-      <BearMark className="pointer-events-none absolute right-0 top-1/2 w-1/2 max-h-full -translate-y-1/2 opacity-[0.17]" />
-
-      <div className="relative flex items-center justify-between mb-1">
-        <div className="text-xs font-medium opacity-70">Багцын үнэ цэнэ</div>
-        <button
-          type="button"
-          onClick={() => setHidden((v) => !v)}
-          aria-label={hidden ? "Үнэ цэнийг харуулах" : "Үнэ цэнийг нуух"}
-          className="text-black/60 hover:text-black/80 transition-colors p-1 -m-1"
+        <div
+          className="mt-0.5 flex h-12 items-baseline justify-center whitespace-nowrap font-medium leading-[48px] tracking-[-0.035em] tabular-nums"
+          style={{ fontSize: totalSize(whole) }}
         >
-          <EyeIcon off={hidden} />
-        </button>
-      </div>
-
-      <div className="relative text-3xl font-semibold tracking-tight tabular-nums">
-        {hidden ? "•••••• ₮" : <Num value={totalValue} digits={2} suffix="₮" />}
-      </div>
-
-      <div className="relative flex items-center gap-2 mt-3">
-        <span
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums bg-white/90 ${
-            gained ? "text-brand-dark" : "text-app-negative"
-          }`}
-        >
-          {gained ? <ArrowUpIcon size={12} /> : <ArrowDownIcon size={12} />}
           {hidden ? (
-            "••••"
+            "••••••"
           ) : (
             <>
-              <Num value={todayGain} digits={2} suffix="₮" showSign />
-              {todayGainPct !== null && (
-                <span className="opacity-75 font-medium">
-                  (<Num value={todayGainPct} digits={2} suffix="%" showSign />)
-                </span>
-              )}
+              {totalValue < 0 && "-"}
+              {whole}
+              <span className="text-[0.6em] text-[#cfe6da]">{frac}</span>
             </>
           )}
-        </span>
-        <span className="opacity-60 text-xs">өнөөдөр</span>
+          <span className="ml-[0.16em] text-[0.6em] text-[#cfe6da]">₮</span>
+        </div>
+
+        <div className="mt-1 flex items-baseline justify-between gap-3 whitespace-nowrap">
+          <span className={`text-base ${todayGain >= 0 ? "text-[#4be39b]" : "text-[#ffa3a6]"}`}>
+            {hidden ? "••••" : <Num value={todayGain} digits={2} suffix="₮" showSign />}
+          </span>
+          <span className="text-sm text-[#b4d6c5]">
+            {todayGainPct !== null && <Num value={todayGainPct} digits={2} suffix="%" showSign />}{" "}
+            өнөөдөр
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-2.5">
+        <BullBearStage share={share} gains={gains} />
       </div>
     </div>
   );
